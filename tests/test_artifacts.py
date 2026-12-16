@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import claimlink.artifacts as artifacts_module
-from claimlink import artifact, claim
+from claimlink import ArtifactRecord, artifact, claim
 from claimlink.errors import (
     ArtifactError,
     ClaimLocationUnavailableWarning,
@@ -104,7 +104,7 @@ class FailingSavefigPayload(SavefigPayload):
 def test_each_saver_uses_its_default_suffix(tmp_path, payload_cls, suffix):
     payload = payload_cls(b"saved")
 
-    path = artifact("Figure One", payload)
+    path = artifact("Figure One", payload).path
 
     assert path == tmp_path / "artifacts" / f"figure-one.{suffix}"
     assert path.read_bytes() == b"saved"
@@ -115,8 +115,31 @@ def test_each_saver_uses_its_default_suffix(tmp_path, payload_cls, suffix):
     assert not temp_path.exists()
 
 
+def test_artifact_returns_record_matching_lock(tmp_path):
+    record = artifact("Figure One", SavefigPayload(b"saved"))
+
+    entry = load(tmp_path / LOCK)["artifacts"]["Figure One"]
+    assert isinstance(record, ArtifactRecord)
+    assert record.name == "Figure One"
+    assert record.key == "figure-one"
+    assert record.path == tmp_path / entry["path"]
+    assert record.sha256 == entry["file"]["sha256"]
+    assert record.size == entry["file"]["size"]
+
+
+def test_artifact_record_is_path_like_and_displays_nothing(tmp_path):
+    record = artifact("Figure One", SavefigPayload(b"saved"))
+
+    assert Path(record) == record.path
+    with open(record, "rb") as handle:
+        assert handle.read() == b"saved"
+    assert record._ipython_display_() is None
+    assert repr(record) == "ArtifactRecord('Figure One', artifacts/figure-one.pdf)"
+    assert str(tmp_path) not in repr(record)
+
+
 def test_string_payload_writes_utf8_tex(tmp_path):
-    path = artifact("Raw Table", "größe & 1\n")
+    path = artifact("Raw Table", "größe & 1\n").path
 
     assert path == tmp_path / "artifacts" / "raw-table.tex"
     assert path.read_bytes() == "größe & 1\n".encode()
@@ -131,7 +154,7 @@ def test_string_payload_writes_utf8_tex(tmp_path):
 def test_save_options_are_forwarded_and_format_overrides_suffix(tmp_path):
     payload = SavefigPayload()
 
-    path = artifact("Plot", payload, format=".PNG", dpi=300, bbox_inches="tight")
+    path = artifact("Plot", payload, format=".PNG", dpi=300, bbox_inches="tight").path
 
     assert path.name == "plot.png"
     temp_path, kwargs = payload.calls[0]
@@ -144,14 +167,14 @@ def test_save_options_are_forwarded_and_format_overrides_suffix(tmp_path):
     [(WriteImagePayload, "svg"), (SavePayload, "jpg")],
 )
 def test_format_overrides_other_savers(tmp_path, payload_cls, suffix):
-    path = artifact("Graph", payload_cls(), format=suffix)
+    path = artifact("Graph", payload_cls(), format=suffix).path
     assert path.name == f"graph.{suffix}"
 
 
 def test_to_latex_exports_tex_and_rejects_other_formats(tmp_path):
     payload = ToLatexPayload(b"\\begin{tabular}data\\end{tabular}")
 
-    path = artifact("Results Table", payload, format=".TEX")
+    path = artifact("Results Table", payload, format=".TEX").path
 
     assert path.name == "results-table.tex"
     assert path.read_bytes() == b"\\begin{tabular}data\\end{tabular}"
@@ -166,7 +189,7 @@ def test_to_latex_exports_tex_and_rejects_other_formats(tmp_path):
 def test_to_latex_strict_saver_never_receives_format(tmp_path, fmt):
     payload = StrictToLatexPayload()
 
-    path = artifact("Strict Table", payload, format=fmt)
+    path = artifact("Strict Table", payload, format=fmt).path
 
     assert path.name == "strict-table.tex"
     temp_path, kwargs = payload.calls[0]
@@ -188,7 +211,7 @@ def test_to_latex_strict_saver_rejects_other_format_before_calling(tmp_path):
 def test_format_none_uses_default_suffix_and_is_not_forwarded(tmp_path):
     payload = SavefigPayload()
 
-    path = artifact("Figure", payload, format=None)
+    path = artifact("Figure", payload, format=None).path
 
     assert path.name == "figure.pdf"
     assert payload.calls[0][1] == {}
@@ -206,7 +229,7 @@ def test_invalid_format_raises_and_writes_nothing(tmp_path, fmt):
 def test_detection_order_prefers_savefig_over_save(tmp_path):
     payload = SavefigAndSavePayload()
 
-    path = artifact("Figure", payload)
+    path = artifact("Figure", payload).path
 
     assert path.name == "figure.pdf"
     assert payload.calls[0][1] == {}
@@ -215,7 +238,7 @@ def test_detection_order_prefers_savefig_over_save(tmp_path):
 def test_detection_order_prefers_to_latex_over_save(tmp_path):
     payload = LatexAndSavePayload()
 
-    path = artifact("Table", payload)
+    path = artifact("Table", payload).path
 
     assert path.name == "table.tex"
     assert payload.calls[0][1] == {}
@@ -232,7 +255,7 @@ def test_lock_record_has_contract_fields_hash_and_location(tmp_path):
     payload = SavefigPayload(b"abc")
 
     line = inspect.currentframe().f_lineno + 1
-    path = artifact("Figure One", payload, description="A plot")
+    path = artifact("Figure One", payload, description="A plot").path
 
     record = load(tmp_path / LOCK)["artifacts"]["Figure One"]
     assert list(record) == [
@@ -265,14 +288,14 @@ def test_lock_record_has_contract_fields_hash_and_location(tmp_path):
 
 
 def test_reregistration_preserves_created_at_and_overwrites_file(tmp_path):
-    path = artifact("Figure", SavefigPayload(b"one"))
+    path = artifact("Figure", SavefigPayload(b"one")).path
     lock = tmp_path / LOCK
     registry = load(lock)
     registry["artifacts"]["Figure"]["created_at"] = "2000-01-01T00:00:00Z"
     registry["artifacts"]["Figure"]["updated_at"] = "2000-01-01T00:00:00Z"
     save(lock, registry)
 
-    second = artifact("Figure", SavefigPayload(b"two"))
+    second = artifact("Figure", SavefigPayload(b"two")).path
 
     record = load(lock)["artifacts"]["Figure"]
     assert second == path
@@ -286,7 +309,7 @@ def test_reregistration_preserves_created_at_and_overwrites_file(tmp_path):
 def test_reregistration_updates_path_when_format_changes(tmp_path):
     artifact("Figure", SavefigPayload(), format="pdf")
 
-    path = artifact("Figure", SavefigPayload(), format="png")
+    path = artifact("Figure", SavefigPayload(), format="png").path
 
     assert path.name == "figure.png"
     assert load(tmp_path / LOCK)["artifacts"]["Figure"]["path"] == (
@@ -533,7 +556,7 @@ def test_lock_save_failure_removes_new_target_and_allows_retry(tmp_path, monkeyp
     assert list((tmp_path / "artifacts").iterdir()) == []
 
     monkeypatch.setattr(artifacts_module.storage, "save", real_save)
-    path = artifact("Figure", SavefigPayload(b"retry"))
+    path = artifact("Figure", SavefigPayload(b"retry")).path
 
     assert path.name == "figure.pdf"
     assert path.read_bytes() == b"retry"
@@ -541,7 +564,7 @@ def test_lock_save_failure_removes_new_target_and_allows_retry(tmp_path, monkeyp
 
 def test_lock_save_failure_on_format_change_removes_new_target(tmp_path, monkeypatch):
     real_save = artifacts_module.storage.save
-    pdf = artifact("Figure", SavefigPayload(b"pdf"))
+    pdf = artifact("Figure", SavefigPayload(b"pdf")).path
 
     def fail(*args, **kwargs):
         raise OSError("lock save failed")
@@ -558,7 +581,7 @@ def test_lock_save_failure_on_format_change_removes_new_target(tmp_path, monkeyp
     )
 
     monkeypatch.setattr(artifacts_module.storage, "save", real_save)
-    path = artifact("Figure", SavefigPayload(b"new"), format="png")
+    path = artifact("Figure", SavefigPayload(b"new"), format="png").path
 
     assert path.name == "figure.png"
     assert path.read_bytes() == b"new"

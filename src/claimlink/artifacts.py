@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,14 +18,34 @@ from .errors import (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class ArtifactRecord:
+    """What artifact() saved. Shows nothing when it ends a notebook cell."""
+
+    name: str
+    key: str
+    path: Path
+    sha256: str
+    size: int
+
+    def __fspath__(self) -> str:
+        return os.fspath(self.path)
+
+    def __repr__(self) -> str:
+        return f"ArtifactRecord({self.name!r}, artifacts/{self.path.name})"
+
+    def _ipython_display_(self) -> None:
+        """Display nothing, so notebooks keep no machine-specific output."""
+
+
 def artifact(
     name: str,
     payload: object,
     *,
     description: str | None = None,
     **save_options: object,
-) -> Path:
-    """Save payload as a tracked artifact and return its path."""
+) -> ArtifactRecord:
+    """Save payload as a tracked artifact and return what was saved."""
     _validate(name, description)
     try:
         key = keys.claim_key(name)
@@ -141,7 +162,13 @@ def artifact(
             except OSError:
                 pass
         raise
-    return target
+    return ArtifactRecord(
+        name=name,
+        key=key,
+        path=target,
+        sha256=file_record["sha256"],
+        size=file_record["size"],
+    )
 
 
 def _validate(name: object, description: object) -> None:
