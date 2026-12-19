@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import tempfile
@@ -58,39 +59,21 @@ def artifact(
     root = storage.project_root()
     lock = storage.lock_path(root)
     registry = storage.load(lock)
-    artifacts = registry.get("artifacts", {})
-    for claim_name in registry.get("claims", {}):
-        try:
-            claim_key = keys.claim_key(claim_name)
-        except ClaimExportError:
-            continue
-        if claim_key == key:
+    original = copy.deepcopy(registry)
+    artifacts = registry.setdefault("artifacts", {})
+    others = [("claim", other) for other in registry["claims"]]
+    others += [("artifact", other) for other in artifacts if other != name]
+    for other_kind, other in others:
+        if _key(other) == key:
             raise ArtifactError(
-                f"artifact {name!r} collides with claim {claim_name!r} "
-                f"on the key {key!r}"
-            )
-    for other_name in artifacts:
-        if other_name == name:
-            continue
-        try:
-            other_key = keys.claim_key(other_name)
-        except ClaimExportError:
-            continue
-        if other_key == key:
-            raise ArtifactError(
-                f"artifact {name!r} collides with artifact {other_name!r} "
-                f"on the key {key!r}"
+                f"artifact {name!r} collides with {other_kind} {other!r} on the key {key!r}"
             )
 
     directory = lock.parent / "artifacts"
     target = directory / f"{key}.{suffix}"
-    existing = artifacts.get(name)
-    previous_target = None
-    if isinstance(existing, dict) and isinstance(existing.get("path"), str):
-        previous_target = (lock.parent / existing["path"]).resolve()
-    if (target.exists() or target.is_symlink()) and (
-        target.resolve() != previous_target
-    ):
+    existing = artifacts.get(name, {})
+    previous = lock.parent / existing["path"] if existing else None
+    if (target.exists() or target.is_symlink()) and target != previous:
         raise ArtifactError(f"refusing to overwrite untracked artifact file {target}")
 
     current, unavailable = location.detect_location(root)
@@ -105,70 +88,59 @@ def artifact(
     fd, temp_name = tempfile.mkstemp(
         dir=directory, prefix=f".{key}.", suffix=f".{suffix}"
     )
+    os.close(fd)
     temp = Path(temp_name)
     try:
-        os.close(fd)
         if kind == "text":
             temp.write_bytes(payload.encode("utf-8"))
         else:
             saver(temp, **options)
-        # Hash before the replace so a post-replace failure never re-reads target.
         data = temp.read_bytes()
-        os.replace(temp, target)
-    except BaseException:
-        try:
-            os.unlink(temp)
-        except OSError:
-            pass
-        raise
-
-    now = _now()
-    path_record = f"artifacts/{target.name}"
-    file_record = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
-    created_at = existing.get("created_at") if existing else None
-    previous_updated_at = existing.get("updated_at") if existing else None
-    valid_created_at = isinstance(created_at, str) and bool(created_at)
-    valid_updated_at = isinstance(previous_updated_at, str) and bool(
-        previous_updated_at
-    )
-    changed = (
-        existing is None
-        or not valid_created_at
-        or not valid_updated_at
-        or existing.get("path") != path_record
-        or existing.get("description") != description
-        or existing.get("file") != file_record
-    )
-    artifacts = dict(artifacts)
-    artifacts[name] = {
-        "name": name,
-        "path": path_record,
-        "description": description,
-        "location": current,
-        "file": file_record,
-        "created_at": created_at if valid_created_at else now,
-        "updated_at": now if changed else previous_updated_at,
-    }
-    registry["artifacts"] = artifacts
-    try:
+        content = {
+            "path": f"artifacts/{target.name}",
+            "description": description,
+            "file": {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)},
+        }
+        created_at, updated_at = existing.get("created_at"), existing.get("updated_at")
+        valid_created = isinstance(created_at, str) and bool(created_at)
+        valid_updated = isinstance(updated_at, str) and bool(updated_at)
+        changed = not (valid_created and valid_updated) or any(
+            existing.get(field) != new for field, new in content.items()
+        )
+        now = _now()
+        artifacts[name] = {
+            "name": name,
+            **content,
+            "location": current,
+            "created_at": created_at if valid_created else now,
+            "updated_at": now if changed else updated_at,
+        }
         storage.save(lock, registry)
-    except BaseException:
-        # Remove a new target, including a re-registration with a different
-        # format (pdf -> png), so it does not linger untracked and block retries.
-        if previous_target is None or target.resolve() != previous_target:
-            try:
-                os.unlink(target)
-            except OSError:
-                pass
-        raise
+        try:
+            os.replace(temp, target)
+        except BaseException:
+            storage.save(lock, original)
+            raise
+    finally:
+        temp.unlink(missing_ok=True)
+    if previous is not None and previous != target:
+        previous.unlink(missing_ok=True)
+
     prune.record("artifacts", name)
     return ArtifactRecord(
         name=name,
         key=key,
         path=target,
-        sha256=file_record["sha256"],
-        size=file_record["size"],
+        sha256=content["file"]["sha256"],
+        size=content["file"]["size"],
     )
+
+
+def _key(name: str) -> str | None:
+    try:
+        return keys.claim_key(name)
+    except ClaimExportError:
+        return None
 
 
 def _validate(name: object, description: object) -> None:
