@@ -44,7 +44,7 @@ In your paper you can then use the claims like this:
 The analysis includes \clv{number-of-analyzed-papers} papers.
 ```
 
-If your publisher requires a flattened submission with no macros or `\input` in the paper, [`docs/submission-buildstep/`](docs/submission-buildstep/README.md) shows a `latexmkrc` that builds the PDF from a generated single-file copy while the source keeps the claim commands.
+If your publisher requires a flattened submission with no macros or `\input` in the paper, [`docs/submission-buildstep/`](https://github.com/bionetslab/ClaimLink/blob/main/docs/submission-buildstep/README.md) shows a `latexmkrc` that builds the PDF from a generated single-file copy while the source keeps the claim commands.
 
 ## Usage records
 
@@ -129,4 +129,4 @@ jupyter nbconvert --to notebook \
 
 ## License
 
-[MIT](LICENSE). Cite it with [CITATION.cff](CITATION.cff).
+[MIT](https://github.com/bionetslab/ClaimLink/blob/main/LICENSE). Cite it with [CITATION.cff](https://github.com/bionetslab/ClaimLink/blob/main/CITATION.cff).
