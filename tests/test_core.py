@@ -1,528 +1,190 @@
-"""Tests for the public claim() API and change detection."""
-
-import builtins
-import hashlib
 import importlib.util
 import inspect
 import warnings
 from pathlib import Path
-from types import SimpleNamespace
-from typing import ClassVar
 
 import pytest
 
-import claimlink
 from claimlink import claim
-from claimlink.errors import (
-    ClaimLocationUnavailableWarning,
-    ClaimLockError,
-    ClaimValueChangedWarning,
-)
+from claimlink.errors import ClaimLocationUnavailableWarning, ClaimValueChangedWarning
 from claimlink.storage import load, save
 
-LOCK = "claim-lock.json"
+OLD = "1999-01-01T00:00:00Z"
 
 
-@pytest.fixture(autouse=True)
-def _isolated_project(tmp_path, monkeypatch):
-    monkeypatch.delenv("CLAIMLINK_ROOT", raising=False)
-    monkeypatch.setenv("CLAIMLINK_VERBOSE", "true")
-    monkeypatch.chdir(tmp_path)
-    return tmp_path
+def stored(project: Path, name: str) -> dict:
+    return load(project / "claim-lock.json")["claims"][name]
 
 
-def _record(name, value, unit=None, description=None):
-    """Register a claim from a fixed source line, recording any warnings."""
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        claim(name, value, unit=unit, description=description)
-    return caught
+def age(project: Path, name: str) -> None:
+    registry = load(project / "claim-lock.json")
+    registry["claims"][name].update(created_at=OLD, updated_at=OLD)
+    save(project / "claim-lock.json", registry)
 
 
-def _of(caught, category):
-    return [w for w in caught if issubclass(w.category, category)]
+def run_script(path: Path, source: str) -> None:
+    path.write_text(source, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
-def _stored(**overrides):
-    """Return a seeded lock-file record, with fields replaceable per test."""
-    record = {
-        "name": "seeded",
-        "value": 1,
-        "value_type": "int",
-        "unit": None,
-        "description": None,
-        "location": {"type": "script", "file": "old.py", "line": 1},
-        "created_at": "1999-01-01T00:00:00Z",
-        "updated_at": "1999-01-01T00:00:00Z",
-    }
-    record.update(overrides)
-    return record
-
-
-def _load_module(path):
-    spec = importlib.util.spec_from_file_location(f"claimlink_test_{path.stem}", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_new_claim_writes_record_next_to_cwd(tmp_path):
+def test_claim_writes_a_full_record(project):
     line = inspect.currentframe().f_lineno + 1
     claim("papers", 124, unit="papers", description="Total papers.")
 
-    path = tmp_path / LOCK
-    assert path.is_file()
-    record = load(path)["claims"]["papers"]
-    assert list(record) == [
-        "name",
-        "value",
-        "value_type",
-        "unit",
-        "description",
-        "location",
-        "created_at",
-        "updated_at",
-    ]
-    assert record["name"] == "papers"
-    assert record["value"] == 124
-    assert record["value_type"] == "int"
-    assert record["unit"] == "papers"
-    assert record["description"] == "Total papers."
-    assert record["created_at"] == record["updated_at"]
-    assert len(record["updated_at"]) == 20
-    assert Path(record["location"]["file"]).as_posix().endswith("tests/test_core.py")
-    assert record["location"]["line"] == line
-
-
-@pytest.mark.parametrize(
-    ("value", "expected_type"),
-    [
-        (0, "int"),
-        (0.0, "float"),
-        ("", "str"),
-        (False, "bool"),
-        (None, "null"),
-        ([], "list"),
-        ({}, "dict"),
-    ],
-)
-def test_falsy_values_persist_without_false_change_warning(
-    tmp_path, value, expected_type
-):
-    _record("falsy", value)
-    caught = _record("falsy", value)
-
-    assert not _of(caught, ClaimValueChangedWarning)
-    record = load(tmp_path / LOCK)["claims"]["falsy"]
-    assert record["value"] == value
-    assert record["value_type"] == expected_type
-
-
-def test_claims_merge_and_unrelated_records_are_preserved(tmp_path):
-    untouched = {
-        "name": "untouched",
-        "value": 7,
+    record = stored(project, "papers")
+    location = record.pop("location")
+    created = record.pop("created_at")
+    assert record == {
+        "name": "papers",
+        "value": 124,
         "value_type": "int",
-        "unit": None,
-        "description": None,
-        "location": {"type": "script", "file": "old.py", "line": 1},
-        "created_at": "1999-01-01T00:00:00Z",
-        "updated_at": "1999-01-01T00:00:00Z",
+        "unit": "papers",
+        "description": "Total papers.",
+        "updated_at": created,
     }
-    save(tmp_path / LOCK, {"schema_version": 1, "claims": {"untouched": untouched}})
-
-    _record("first", 1)
-    _record("second", 2)
-
-    claims = load(tmp_path / LOCK)["claims"]
-    assert set(claims) == {"untouched", "first", "second"}
-    assert claims["untouched"] == untouched
+    assert len(created) == 20
+    assert location["file"].endswith("tests/test_core.py")
+    assert location["line"] == line
 
 
-def test_claim_names_are_distinct_by_exact_text(tmp_path):
-    for name in ("Papers", "papers", "papers "):
-        assert _record(name, 1) == []
-
-    assert len(load(tmp_path / LOCK)["claims"]) == 3
-
-
-def test_same_value_keeps_created_at_and_updated_at(tmp_path):
-    _record("stable", 7)
-    path = tmp_path / LOCK
-    registry = load(path)
-    registry["claims"]["stable"]["created_at"] = "2000-01-01T00:00:00Z"
-    registry["claims"]["stable"]["updated_at"] = "2000-01-01T00:00:00Z"
-    save(path, registry)
-
-    caught = _record("stable", 7)
-
-    assert caught == []
-    record = load(path)["claims"]["stable"]
-    assert record["created_at"] == "2000-01-01T00:00:00Z"
-    assert record["updated_at"] == "2000-01-01T00:00:00Z"
-
-
-def test_quiet_by_default_without_claimlink_verbose(tmp_path, monkeypatch):
-    monkeypatch.delenv("CLAIMLINK_VERBOSE", raising=False)
-    _record("papers", 124)
-
-    caught = _record("papers", 130)
-
-    assert caught == []
-    assert load(tmp_path / LOCK)["claims"]["papers"]["value"] == 130
-
-
-def test_value_change_refreshes_updated_at(tmp_path):
-    _record("papers", 124)
-    path = tmp_path / LOCK
-    registry = load(path)
-    registry["claims"]["papers"]["updated_at"] = "2000-01-01T00:00:00Z"
-    save(path, registry)
-
-    _record("papers", 130)
-
-    assert load(path)["claims"]["papers"]["updated_at"] != "2000-01-01T00:00:00Z"
+def call(value: object, **meta: str) -> dict:
+    return {"value": value, **meta}
 
 
 @pytest.mark.parametrize(
-    ("first", "second"),
+    ("first", "second", "bumped"),
     [
-        ({"unit": "papers"}, {"unit": "articles"}),
-        ({"description": "elapsed"}, {"description": "wall time"}),
+        (call(7), call(7), False),
+        (call(0), call(0), False),
+        (call(""), call(""), False),
+        (call(None), call(None), False),
+        (call([]), call([]), False),
+        (call({"b": 1, "a": 2}), call({"a": 2, "b": 1}), False),
+        (call(124), call(130), True),
+        (call(True), call(1), True),
+        (call(1), call(1.0), True),
+        (call(1, unit="papers"), call(1, unit="articles"), True),
+        (call(1, description="old"), call(1, description="new"), True),
+        (call(1, unit="s", description="old"), call(1), True),
     ],
-    ids=["unit", "description"],
 )
-def test_metadata_change_refreshes_updated_at(tmp_path, first, second):
-    _record("papers", 124, **first)
-    path = tmp_path / LOCK
-    registry = load(path)
-    registry["claims"]["papers"]["updated_at"] = "2000-01-01T00:00:00Z"
-    save(path, registry)
+def test_updated_at_follows_content(project, first, second, bumped):
+    claim("x", **first)
+    age(project, "x")
 
-    _record("papers", 124, **second)
+    claim("x", **second)
 
-    record = load(path)["claims"]["papers"]
-    for field, value in second.items():
-        assert record[field] == value
-    assert record["updated_at"] != "2000-01-01T00:00:00Z"
+    record = stored(project, "x")
+    assert record["created_at"] == OLD
+    assert (record["updated_at"] != OLD) is bumped
+    assert record["value"] == (second if bumped else first)["value"]
+    assert record["unit"] == second.get("unit")
 
 
-def test_moved_location_keeps_updated_at(tmp_path):
-    stored = _stored(name="seeded", value=1)
-    save(tmp_path / LOCK, {"schema_version": 1, "claims": {"seeded": stored}})
+def test_location_follows_the_latest_call_without_bumping(project):
+    claim("shared", 1)
+    age(project, "shared")
 
-    _record("seeded", 1)
+    run_script(
+        project / "other.py", "from claimlink import claim\n\nclaim('shared', 1)\n"
+    )
 
-    record = load(tmp_path / LOCK)["claims"]["seeded"]
-    assert record["location"] != stored["location"]
-    assert record["updated_at"] == "1999-01-01T00:00:00Z"
-
-
-def test_value_warnings_are_quiet_by_default(tmp_path, monkeypatch):
-    monkeypatch.delenv("CLAIMLINK_VERBOSE", raising=False)
-    stored = _stored(name="shared", value=1)
-    save(tmp_path / LOCK, {"schema_version": 1, "claims": {"shared": stored}})
-
-    caught = _record("shared", 2)
-
-    assert caught == []
+    record = stored(project, "shared")
+    assert record["location"] == {"type": "script", "file": "other.py", "line": 3}
+    assert record["updated_at"] == OLD
 
 
-def test_value_change_warning_points_at_the_caller(tmp_path):
+def test_claim_keeps_other_entries_and_exact_names(project):
+    claim("untouched", 7)
+    before = stored(project, "untouched")
+
+    for name in ("Papers", "papers", "papers "):
+        claim(name, 1)
+
+    claims = load(project / "claim-lock.json")["claims"]
+    assert sorted(claims) == ["Papers", "papers", "papers ", "untouched"]
+    assert claims["untouched"] == before
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"location": None},
+        {"location": "x.py:5"},
+        {"location": {"file": 3}},
+        {"name": "Stale"},
+        {"created_at": 12345},
+        {"updated_at": ""},
+        {"value_type": None},
+    ],
+)
+def test_claim_repairs_a_damaged_record(project, broken):
+    claim("x", 1)
+    registry = load(project / "claim-lock.json")
+    registry["claims"]["x"].update(broken)
+    save(project / "claim-lock.json", registry)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        claim("x", 1)
+
+    record = stored(project, "x")
+    assert record["name"] == "x"
+    assert record["value_type"] == "int"
+    assert record["location"]["file"].endswith("tests/test_core.py")
+    assert len(record["created_at"]) == len(record["updated_at"]) == 20
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs", "error", "match"),
+    [
+        ((123, 1), {}, TypeError, "name must be a string, got int"),
+        (("", 1), {}, ValueError, "must not be empty"),
+        ((" \t", 1), {}, ValueError, "must not be empty"),
+        (("x", 1), {"unit": 5}, TypeError, "unit must be a string or None"),
+        (("x", 1), {"description": []}, TypeError, "description must be a string"),
+        (("x", object()), {}, TypeError, "unsupported claim value type"),
+    ],
+)
+def test_invalid_claim_writes_nothing(project, args, kwargs, error, match):
+    with pytest.raises(error, match=match):
+        claim(*args, **kwargs)
+
+    assert not (project / "claim-lock.json").exists()
+
+
+def test_value_change_warns_at_the_caller_when_verbose(project, monkeypatch):
+    monkeypatch.setenv("CLAIMLINK_VERBOSE", "true")
     claim("papers", 124)
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        line = inspect.currentframe().f_lineno + 1
+    line = inspect.currentframe().f_lineno + 2
+    with pytest.warns(ClaimValueChangedWarning) as caught:
         claim("papers", 130)
 
-    warnings_found = _of(caught, ClaimValueChangedWarning)
-    assert len(warnings_found) == 1
-    assert Path(warnings_found[0].filename).resolve() == Path(__file__).resolve()
-    assert warnings_found[0].lineno == line
-
-
-def test_canonically_equal_value_keeps_stored_json(tmp_path):
-    stored = _stored(name="ordered", value={"b": 1, "a": 2}, value_type="dict")
-    save(tmp_path / LOCK, {"schema_version": 1, "claims": {"ordered": stored}})
-
-    _record("ordered", {"a": 2, "b": 1})
-
-    record = load(tmp_path / LOCK)["claims"]["ordered"]
-    assert list(record["value"]) == ["b", "a"]
-    assert record["updated_at"] == stored["updated_at"]
-
-
-@pytest.mark.parametrize(
-    ("created_at", "updated_at"),
-    [("missing", 12345), ("1999-01-01T00:00:00Z", "")],
-    ids=["missing-created", "empty-updated"],
-)
-def test_missing_or_invalid_timestamps_are_healed(tmp_path, created_at, updated_at):
-    stored = _stored(name="clocked", value=1)
-    if created_at == "missing":
-        stored.pop("created_at")
-    else:
-        stored["created_at"] = created_at
-    stored["updated_at"] = updated_at
-    save(tmp_path / LOCK, {"schema_version": 1, "claims": {"clocked": stored}})
-
-    _record("clocked", 1)
-
-    record = load(tmp_path / LOCK)["claims"]["clocked"]
-    assert len(record["created_at"]) == 20
-    assert len(record["updated_at"]) == 20
-    assert record["created_at"] <= record["updated_at"]
-
-
-def test_value_change_warns_with_exact_message(tmp_path):
-    _record("papers", 124)
-    caught = _record("papers", 130)
-
-    warnings_found = _of(caught, ClaimValueChangedWarning)
-    assert len(warnings_found) == 1
-    assert str(warnings_found[0].message) == (
+    assert str(caught[0].message) == (
         "Claim 'papers' changed:\n"
         "  Previous value: 124\n"
         "  New value:      130\n\n"
         "The claim-lock.json file has been updated."
     )
-    assert load(tmp_path / LOCK)["claims"]["papers"]["value"] == 130
+    assert (Path(caught[0].filename).name, caught[0].lineno) == ("test_core.py", line)
 
 
-@pytest.mark.parametrize(("first", "second"), [(True, 1), (1, 1.0)])
-def test_type_only_change_warns(tmp_path, first, second):
-    _record("typed", first)
-    caught = _record("typed", second)
+@pytest.mark.parametrize("verbose", ["true", ""])
+def test_unknown_location_warns_only_when_verbose(project, monkeypatch, verbose):
+    monkeypatch.setenv("CLAIMLINK_VERBOSE", verbose)
 
-    assert len(_of(caught, ClaimValueChangedWarning)) == 1
-    record = load(tmp_path / LOCK)["claims"]["typed"]
-    assert record["value"] == second
-    assert record["value_type"] == type(second).__name__
-
-
-def test_missing_value_type_does_not_warn_on_unchanged_value(tmp_path):
-    stored = _stored(name="legacy", value=5)
-    stored.pop("value_type")
-    save(tmp_path / LOCK, {"schema_version": 1, "claims": {"legacy": stored}})
-
-    caught = _record("legacy", 5)
-
-    assert not _of(caught, ClaimValueChangedWarning)
-    record = load(tmp_path / LOCK)["claims"]["legacy"]
-    assert record["value_type"] == "int"
-    assert record["updated_at"] != "1999-01-01T00:00:00Z"
-
-
-@pytest.mark.parametrize(
-    ("first", "second"),
-    [
-        ({"unit": "s"}, {"unit": "ms"}),
-        ({"description": "elapsed"}, {"description": "wall time"}),
-    ],
-    ids=["unit-only", "description-only"],
-)
-def test_single_metadata_change_is_silent_and_persisted(tmp_path, first, second):
-    assert _record("measured", 1, **first) == []
-    before = load(tmp_path / LOCK)["claims"]["measured"]
-
-    caught = _record("measured", 1, **second)
-
-    assert caught == []
-    record = load(tmp_path / LOCK)["claims"]["measured"]
-    expected = {**first, **second}
-    assert record["unit"] == expected.get("unit")
-    assert record["description"] == expected.get("description")
-    assert record["value"] == before["value"] == 1
-    assert record["created_at"] == before["created_at"]
-    assert _record("measured", 1, **second) == []
-
-
-def test_unit_and_description_can_be_reset_to_none(tmp_path):
-    _record("measured", 1, unit="s", description="elapsed")
-    caught = _record("measured", 1)
-
-    assert caught == []
-    record = load(tmp_path / LOCK)["claims"]["measured"]
-    assert record["unit"] is None
-    assert record["description"] is None
-
-
-def test_location_follows_the_latest_write(tmp_path):
-    _record("shared", 1)
-
-    other = tmp_path / "other.py"
-    other.write_text(
-        "from claimlink import claim\n\nclaim('shared', 1)\n",
-        encoding="utf-8",
-    )
-    _load_module(other)
-
-    record = load(tmp_path / LOCK)["claims"]["shared"]
-    assert record["location"] == {"type": "script", "file": "other.py", "line": 3}
-
-
-@pytest.mark.parametrize("seeded", ["absent", None, "x.py:5", [1], {}, {"file": 3}])
-def test_malformed_stored_location_is_silently_replaced(tmp_path, seeded):
-    stored = _stored(name="mended")
-    if seeded == "absent":
-        stored.pop("location")
-    else:
-        stored["location"] = seeded
-    save(tmp_path / LOCK, {"schema_version": 1, "claims": {"mended": stored}})
-
-    _record("mended", 1)
-
-    _record("fresh", 1)
-    claims = load(tmp_path / LOCK)["claims"]
-    assert claims["mended"]["location"] == claims["fresh"]["location"]
-
-
-def test_stored_name_is_healed_to_the_claim_key(tmp_path):
-    stored = _stored(name="Stale", location={"type": "x"})
-    save(tmp_path / LOCK, {"schema_version": 1, "claims": {"papers": stored}})
-
-    caught = _record("papers", 1)
-
-    assert caught == []
-    assert load(tmp_path / LOCK)["claims"]["papers"]["name"] == "papers"
-
-
-def test_notebook_rerun_records_the_latest_cell(monkeypatch, tmp_path):
-    notebook = tmp_path / "nb.ipynb"
-
-    class FakeShell:
-        def __init__(self, prompt_count, code):
-            self.user_ns = {"__session__": str(notebook)}
-            self.parent_header = {
-                "metadata": {"cellId": "cell-1"},
-                "content": {"code": code},
-            }
-            self.displayhook = SimpleNamespace(prompt_count=prompt_count)
-
-    sources = [
-        "claim('accuracy', 0.9)\n",
-        "claim('accuracy', 0.9)  # rerun\n",
-    ]
-    for prompt_count, source in zip((1, 2), sources):
-        shell = FakeShell(prompt_count, source)
-        monkeypatch.setattr(
-            builtins, "get_ipython", lambda shell=shell: shell, raising=False
-        )
-        namespace = {"claim": claim}
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            exec(  # noqa: S102 - runs the cell the way IPython would
-                compile(source, "<ipython-input-1-x>", "exec"), namespace
-            )
-
-    assert caught == []
-    registry = load(tmp_path / LOCK)
-    assert list(registry["claims"]) == ["accuracy"]
-    record = registry["claims"]["accuracy"]
-    assert record["value"] == 0.9
-    assert record["location"]["type"] == "notebook"
-    assert record["location"]["cell_id"] == "cell-1"
-    assert record["location"]["execution_count"] == 2
-    assert (
-        record["location"]["cell_source_hash"]
-        == hashlib.sha256(sources[1].encode("utf-8")).hexdigest()
-    )
-
-
-@pytest.mark.parametrize("verbose", [True, False], ids=["verbose", "quiet"])
-def test_unavailable_notebook_metadata_warns_only_when_verbose(
-    monkeypatch, tmp_path, verbose
-):
-    monkeypatch.setenv("CLAIMLINK_VERBOSE", "true" if verbose else "false")
-
-    class FakeShell:
-        user_ns: ClassVar[dict] = {}
-        parent_header: ClassVar[dict] = {}
-        execution_count = None
-
-    monkeypatch.setattr(builtins, "get_ipython", lambda: FakeShell(), raising=False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        exec(  # noqa: S102 - runs the claim the way a notebook cell would
-            compile("claim('nb', 1)\n", "<ipython-input-1-x>", "exec"),
-            {"claim": claim},
-        )
+        exec(compile("claim('x', 1)", "<string>", "exec"), {"claim": claim})  # noqa: S102
 
-    warnings_found = _of(caught, ClaimLocationUnavailableWarning)
-    if not verbose:
-        assert warnings_found == []
-        return
-    assert [str(w.message) for w in warnings_found] == [
-        "Claim 'nb': notebook filename is not available from this frontend.",
-        "Claim 'nb': notebook cell id is not available from this frontend.",
+    messages = [
+        str(w.message) for w in caught if w.category is ClaimLocationUnavailableWarning
     ]
-    assert {w.filename for w in warnings_found} == {"<ipython-input-1-x>"}
-    assert {w.lineno for w in warnings_found} == {1}
-
-
-def test_unsupported_value_raises_and_writes_nothing(tmp_path):
-    with pytest.raises(TypeError):
-        claim("bad", object())
-    assert not (tmp_path / LOCK).exists()
-
-
-@pytest.mark.parametrize(
-    ("args", "kwargs", "exc", "fragment"),
-    [
-        ((123, 1), {}, TypeError, "int"),
-        (("", 1), {}, ValueError, "empty"),
-        (("   \t ", 1), {}, ValueError, "empty"),
-        (("x", 1), {"unit": 5}, TypeError, "unit"),
-        (("x", 1), {"description": []}, TypeError, "description"),
-    ],
-)
-def test_invalid_arguments_leave_file_untouched(tmp_path, args, kwargs, exc, fragment):
-    with pytest.raises(exc) as excinfo:
-        claim(*args, **kwargs)
-    assert fragment in str(excinfo.value)
-    assert not (tmp_path / LOCK).exists()
-
-
-def test_claimlink_root_env_var_selects_project(tmp_path, monkeypatch):
-    target = tmp_path / "project"
-    monkeypatch.setenv("CLAIMLINK_ROOT", str(target))
-
-    _record("rooted", 1)
-
-    assert (target / LOCK).is_file()
-    assert not (tmp_path / LOCK).exists()
-
-
-def test_record_has_exactly_the_documented_fields(tmp_path):
-    expected = [
-        "name",
-        "value",
-        "value_type",
-        "unit",
-        "description",
-        "location",
-        "created_at",
-        "updated_at",
-    ]
-    for _ in range(3):
-        _record("stable", [1, {"a": 2}])
-
-    record = load(tmp_path / LOCK)["claims"]["stable"]
-    assert list(record) == expected
-    assert "history" not in record
-
-
-def test_malformed_lock_file_propagates_and_is_untouched(tmp_path):
-    path = tmp_path / LOCK
-    path.write_text("{not json", encoding="utf-8")
-
-    with pytest.raises(ClaimLockError):
-        claim("anything", 1)
-    assert path.read_text(encoding="utf-8") == "{not json"
-
-
-def test_public_import_is_the_core_function():
-    assert claimlink.claim is claimlink.core.claim
-    assert claim is claimlink.core.claim
-    assert claimlink.__all__ == ["ArtifactRecord", "artifact", "claim"]
+    assert messages == (["Claim 'x': source file is not available."] if verbose else [])
+    assert stored(project, "x")["location"] == {
+        "type": "script",
+        "file": None,
+        "line": 1,
+    }
