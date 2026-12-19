@@ -44,11 +44,6 @@ def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
-def _reject_json_constant(constant: str) -> object:
-    """Refuse NaN/Infinity, which json accepts but RFC 8259 does not."""
-    raise ValueError(f"non-finite number {constant} is not valid JSON")
-
-
 def load(path: Path) -> dict:
     """Return the registry stored at path, or an empty one if it is missing."""
     try:
@@ -61,7 +56,6 @@ def load(path: Path) -> dict:
         registry = json.loads(
             text,
             object_pairs_hook=_reject_duplicate_keys,
-            parse_constant=_reject_json_constant,
         )
     except ClaimLockError as exc:
         raise ClaimLockError(f"cannot read {path}: {exc}") from exc
