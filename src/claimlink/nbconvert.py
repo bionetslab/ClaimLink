@@ -23,10 +23,12 @@ class ClaimLinkPreprocessor(ExecutePreprocessor):
 
     def preprocess_cell(self, cell, resources, index):
         self._check_assign_resources(resources)
-        if self._is_python() and cell.get("cell_type") == "code":
-            source = str(cell.get("source") or "")
-            if source.strip():
-                self._mark_cell(cell)
+        if (
+            self._is_python()
+            and cell.get("cell_type") == "code"
+            and cell.source.strip()
+        ):
+            self._mark_cell(cell)
         result = super().preprocess_cell(cell, resources, index)
         if index == len(self.nb.cells) - 1:
             self._prune()
