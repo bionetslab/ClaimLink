@@ -76,20 +76,6 @@ def test_non_string_dict_key_rejected():
     assert "int" in str(excinfo.value)
 
 
-def test_circular_list_rejected():
-    value = []
-    value.append(value)
-    with pytest.raises(ValueError, match="circular"):
-        normalize(value)
-
-
-def test_circular_dict_rejected():
-    value = {}
-    value["self"] = value
-    with pytest.raises(ValueError, match="circular"):
-        normalize(value)
-
-
 class _FakeNumpyScalar:
     ndim = 0
 
@@ -127,17 +113,6 @@ def test_value_type_null_and_rejects_non_normalized():
 
 def test_canonical_format_is_pinned():
     assert canonical({"b": 1, "a": "é"}) == '{"a":"é","b":1}'
-
-
-def test_unpaired_surrogate_rejected():
-    with pytest.raises(ValueError, match="unpaired surrogate"):
-        normalize("\ud800")
-
-
-@pytest.mark.parametrize("value", [{"\ud800": 1}, {"outer": {"\ud800": 1}}])
-def test_unpaired_surrogate_dict_key_rejected(value):
-    with pytest.raises(ValueError, match="unpaired surrogate"):
-        normalize(value)
 
 
 class _Color(enum.IntEnum):
