@@ -15,9 +15,9 @@ claim(
 )
 ```
 
-Calling `claim(...)` records the value, optionally the unit and description, the caller's source location and a timestamp in `claim-lock.json`.
+Each `claim(...)` call writes the value to `claim-lock.json`. The entry also holds the unit and description if you pass them, the source location of the call and a timestamp.
 
-Warnings for changed value, moved declaration location or unavailable source location are quiet by default. Set `CLAIMLINK_VERBOSE` to `true` to print them.
+ClaimLink stays quiet by default when a value changes, a claim moves to another location or the source location is unknown. Set `CLAIMLINK_VERBOSE` to `true` to print these warnings.
 
 ## Install
 
@@ -32,11 +32,11 @@ claimlink export
 claimlink export --input claim-lock.json --output ../Paper
 ```
 
-ClaimLink writes `claimlink/claims.tex`, `claimlink/figures/` and `claimlink/tables/` into the `--output`-Directory. `claims.tex` is overwritten on every export and defines one `\csname` block per claim plus a small runtime:
+Export writes `claimlink/claims.tex`, `claimlink/figures/` and `claimlink/tables/` into the output directory. Every export overwrites `claims.tex`. The file defines one `\csname` block per claim and the LaTeX commands listed below.
 
-Commit `claim-lock.json` and treat `claimlink/` as generated.
+Commit `claim-lock.json` and treat `claimlink/` as generated. Export deletes files in `claimlink/figures/` and `claimlink/tables/` that no artifact in the lock maps to.
 
-In your paper you can then use the claims like this:
+Use the claims in the paper:
 
 ```latex
 \input{claimlink/claims.tex}
@@ -44,18 +44,18 @@ In your paper you can then use the claims like this:
 The analysis includes \clv{number-of-analyzed-papers} papers.
 ```
 
-If your publisher requires a flattened submission with no macros or `\input` in the paper, [`docs/submission-buildstep/`](https://github.com/bionetslab/ClaimLink/blob/main/docs/submission-buildstep/README.md) shows a `latexmkrc` that builds the PDF from a generated single-file copy while the source keeps the claim commands.
+Some publishers require a flattened submission with no macros and no `\input`. For that case, [`docs/submission-buildstep/`](https://github.com/bionetslab/ClaimLink/blob/main/docs/submission-buildstep/README.md) has a `latexmkrc` that builds the PDF from a generated single-file copy. The source keeps the claim commands.
 
 ## Usage records
 
-Each compile writes `<jobname>.clmdata`. Turn such a file into a JSON usage record that links numbers from a manuscript to the claims table with:
+Each compile writes `<jobname>.clmdata`. `claimlink usage` turns that file into a JSON usage record, which lists every place the manuscript uses a claim:
 
 ```bash
 claimlink usage --input main.clmdata
 claimlink usage --input main.clmdata --lock paper/claim-lock.json --output usage.json
 ```
 
-`--lock` defaults to `claim-lock.json` in the current directory (or `CLAIMLINK_ROOT`), `--output` to the input path with a `.json` suffix.
+`--lock` defaults to `claim-lock.json` in `CLAIMLINK_ROOT` if set, else in the current directory. `--output` defaults to the input path with a `.json` suffix.
 
 ## Figures and tables
 
@@ -73,7 +73,7 @@ artifact("main results", df, index=False, float_format="%.2f")
 # artifacts/main-results.tex
 ```
 
-Supported payloads are objects with `savefig`, `write_image`, `to_latex` or `save`, plus raw LaTeX strings. `description` is ClaimLink metadata, all other keywords are forwarded to the saver, except `format`, which selects the filename suffix. Use them in LaTeX:
+`artifact()` accepts raw LaTeX strings and objects with `savefig`, `write_image`, `to_latex` or `save`. ClaimLink stores `description` in the lock. `format` selects the file suffix. All other keywords go to the save method. Use the artifacts in LaTeX:
 
 ```latex
 \clfig[width=\linewidth]{training-loss}  % in a figure float
@@ -82,14 +82,14 @@ Supported payloads are objects with `savefig`, `write_image`, `to_latex` or `sav
 
 ## Keys and commands
 
-Keys are derived from claim names; names that map to the same key abort the export.
+ClaimLink derives each key from the claim name. Two names that map to the same key abort the export.
 
 | Command                                        | Effect                                                                |
 | ---------------------------------------------- | --------------------------------------------------------------------- |
 | `\clv{key}`, `\clunit{key}`, `\cldesc{key}`    | Print the value, unit, or description and record the use.             |
 | `\clv*{key}`, `\clunit*{key}`, `\cldesc*{key}` | Print only: no record, anchor, or usage row. For titles and captions. |
 | `\clcite{key}`                                 | Print nothing and record a `cite` use.                                |
-| `\clvalue{key}`                                | Expandable integer/plain-decimal accessor that records nothing.       |
+| `\clvalue{key}`                                | Expand to the value, for integers and plain decimals. Record nothing. |
 
 `\clvalue` handles only integers and plain decimals and records no usage, so pair it with `\clcite` when the occurrence should be recorded:
 
@@ -126,6 +126,8 @@ jupyter nbconvert --to notebook \
   --Exporter.preprocessors=claimlink.nbconvert.ClaimLinkPreprocessor \
   paper.ipynb
 ```
+
+After a run without errors, the preprocessor removes every claim and artifact that lives in this notebook and that the run did not write. It also deletes the files of removed artifacts and prints one line per removed name to stderr. To drop a claim, delete or rename its `claim()` call and re-run the notebook. A run with a failing cell removes nothing. Interactive sessions and plain scripts never remove entries.
 
 ## License
 

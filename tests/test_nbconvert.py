@@ -44,10 +44,12 @@ def kernel_name(tmp_path, monkeypatch):
     return "claimlink-test"
 
 
-def _execute(cells, path, kernel_name, resources=None):
+def _execute(cells, path, kernel_name, resources=None, **options):
     nb = nbformat.v4.new_notebook(cells=cells)
     nbformat.write(nb, path / "experiment.ipynb")
-    ClaimLinkPreprocessor(kernel_name=kernel_name, timeout=60).preprocess(nb, resources)
+    ClaimLinkPreprocessor(kernel_name=kernel_name, timeout=60, **options).preprocess(
+        nb, resources
+    )
     return nb, load(path / "claim-lock.json")["claims"]
 
 
@@ -136,3 +138,68 @@ def test_resources_are_optional(tmp_path, kernel_name):
         "".join(output.get("text", [])) for output in nb.cells[0].get("outputs", [])
     )
     assert "filename is not available" in warnings
+
+
+def _resources(path):
+    return {"metadata": {"path": str(path), "name": "experiment"}}
+
+
+FIRST_RUN = (
+    "from claimlink import artifact, claim\n"
+    "claim('kept', 1)\n"
+    "claim('dropped', 2)\n"
+    "artifact('old table', 'TABLE')\n"
+)
+
+
+def test_rerun_removes_entries_it_no_longer_writes(tmp_path, kernel_name, capsys):
+    _execute([_code(FIRST_RUN)], tmp_path, kernel_name, _resources(tmp_path))
+    assert (tmp_path / "artifacts" / "old-table.tex").is_file()
+
+    _, claims = _execute(
+        [_code("from claimlink import claim\nclaim('kept', 1)\n")],
+        tmp_path,
+        kernel_name,
+        _resources(tmp_path),
+    )
+
+    assert list(claims) == ["kept"]
+    assert load(tmp_path / "claim-lock.json")["artifacts"] == {}
+    assert not (tmp_path / "artifacts" / "old-table.tex").exists()
+    err = capsys.readouterr().err
+    assert "claimlink: removed stale claim 'dropped'" in err
+    assert "claimlink: removed stale artifact 'old table'" in err
+
+
+def test_failed_run_removes_nothing(tmp_path, kernel_name, capsys):
+    _execute([_code(FIRST_RUN)], tmp_path, kernel_name, _resources(tmp_path))
+
+    _, claims = _execute(
+        [_code("raise ValueError('boom')\n")],
+        tmp_path,
+        kernel_name,
+        _resources(tmp_path),
+        allow_errors=True,
+    )
+
+    assert sorted(claims) == ["dropped", "kept"]
+    assert (tmp_path / "artifacts" / "old-table.tex").is_file()
+    assert "removed stale" not in capsys.readouterr().err
+
+
+def test_entries_from_other_sources_are_kept(tmp_path, kernel_name):
+    claim_from = "from claimlink import claim\nclaim('{}', 1)\n".format
+    _execute([_code(claim_from("unlocated"))], tmp_path, kernel_name)
+    (tmp_path / "other.ipynb").write_text("{}", encoding="utf-8")
+    _execute(
+        [_code(claim_from("other"))],
+        tmp_path,
+        kernel_name,
+        {"metadata": {"path": str(tmp_path), "name": "other"}},
+    )
+
+    _, claims = _execute(
+        [_code(claim_from("mine"))], tmp_path, kernel_name, _resources(tmp_path)
+    )
+
+    assert sorted(claims) == ["mine", "other", "unlocated"]

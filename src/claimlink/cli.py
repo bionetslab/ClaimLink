@@ -47,11 +47,11 @@ def _require_file(path: Path) -> None:
         raise ClaimLockError(f"cannot read {path}: {reason}")
 
 
-def _announce(output: Path) -> None:
+def _announce(message: str) -> None:
     if sys.stdout is None:
         return
     try:
-        print(f"Wrote {output}")
+        print(message)
         sys.stdout.flush()
     except OSError:
         devnull = os.open(os.devnull, os.O_WRONLY)
@@ -110,9 +110,14 @@ def _export(args: argparse.Namespace) -> int:
     for key in sorted(sources):
         source = sources[key]
         shutil.copyfile(source, root / kind_of(source) / source.name)
+    for kind in ("figures", "tables"):
+        for stale in sorted((root / kind).iterdir()):
+            if stale.is_file() and (kind, stale.name) not in destinations:
+                stale.unlink()
+                _announce(f"Removed {stale}")
     claims_path = root / "claims.tex"
     claims_path.write_bytes(data)
-    _announce(claims_path)
+    _announce(f"Wrote {claims_path}")
     return 0
 
 
@@ -123,7 +128,7 @@ def _usage(args: argparse.Namespace) -> int:
     output.write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    _announce(output)
+    _announce(f"Wrote {output}")
     return 0
 
 
