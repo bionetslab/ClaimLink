@@ -36,6 +36,22 @@ Export writes `claimlink/claims.tex`, `claimlink/figures/` and `claimlink/tables
 
 Commit `claim-lock.json` and treat `claimlink/` as generated. Export deletes files in `claimlink/figures/` and `claimlink/tables/` that no artifact in the lock maps to.
 
+When export overwrites an existing `claims.tex`, it lists what the paper will show differently:
+
+```
+    artifacts
+      changed  training-loss.pdf
+    claims
+      removed  old-claim
+      added    new-claim                          7
+      changed  number-of-analyzed-papers          41 → 42
+      changed  unit of number-of-analyzed-papers  (none) → papers
+
+    wrote claimlink/claims.tex
+```
+
+Additions are green and removals red in a terminal. Set `NO_COLOR` to turn colors off. The icons need a [Nerd Font](https://www.nerdfonts.com/). A figure or table counts as changed when its bytes differ, so set `SOURCE_DATE_EPOCH` to keep plot libraries from embedding the current date.
+
 Use the claims in the paper:
 
 ```latex
