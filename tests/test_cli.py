@@ -128,6 +128,28 @@ def test_export_copies_every_artifact(tmp_path, monkeypatch):
     assert (root / "tables" / "result-table.tex").read_text(encoding="utf-8") == "TABLE"
 
 
+def test_export_removes_files_no_artifact_maps_to(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    write_lock(tmp_path / "claim-lock.json", CLAIMS, ARTIFACTS)
+    write_artifacts(tmp_path)
+    root = tmp_path / "claimlink"
+    (root / "figures" / "nested").mkdir(parents=True)
+    (root / "tables").mkdir()
+    (root / "figures" / "old-figure.pdf").write_bytes(b"OLD")
+    (root / "tables" / "old-table.tex").write_text("OLD", encoding="utf-8")
+
+    assert main(["export"]) == 0
+
+    assert sorted(p.name for p in (root / "figures").iterdir()) == [
+        "nested",
+        "result-figure.pdf",
+    ]
+    assert [p.name for p in (root / "tables").iterdir()] == ["result-table.tex"]
+    out = capsys.readouterr().out
+    assert f"Removed {Path('claimlink/figures/old-figure.pdf')}" in out
+    assert f"Removed {Path('claimlink/tables/old-table.tex')}" in out
+
+
 def test_export_emits_claimlink_paths(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     write_lock(tmp_path / "claim-lock.json", CLAIMS, ARTIFACTS)
