@@ -39,21 +39,17 @@ def parse(path: Path) -> tuple[str, list[dict]]:
             raise ClaimUsageError(
                 f"{path}:{number}: expected 5 comma-separated fields, got {len(fields)}"
             )
-        key, kind, occurrence_text, section, page = fields
-        try:
-            occurrence = int(occurrence_text)
-        except ValueError:
-            occurrence = 0
-        if occurrence < 1:
+        key, kind, occurrence, section, page = fields
+        if not occurrence.isdecimal() or int(occurrence) < 1:
             raise ClaimUsageError(
                 f"{path}:{number}: occurrence must be a positive integer, "
-                f"got {occurrence_text!r}"
+                f"got {occurrence!r}"
             )
         rows.append(
             {
                 "key": key,
                 "kind": kind,
-                "occurrence": occurrence,
+                "occurrence": int(occurrence),
                 "section": section,
                 "page": page,
                 "line": number,
