@@ -57,6 +57,21 @@ claimlink usage --input main.clmdata --lock paper/claim-lock.json --output usage
 
 `--lock` defaults to `claim-lock.json` in `CLAIMLINK_ROOT` if set, else in the current directory. `--output` defaults to the input path with a `.json` suffix.
 
+## Check
+
+```bash
+claimlink check
+claimlink check --export ../Paper usage/main.json usage/supplement.json
+```
+
+`claimlink check` compares the lock with everything built from it and writes no files. It reports an error and exits with 1 in these cases:
+
+- An artifact file is missing or does not match the hash in the lock.
+- With `--export`, the `claimlink/claims.tex` in that directory was exported from another lock.
+- A given usage record was built from another lock.
+
+When every given usage record is current, `check` also warns about each claim and artifact that no record uses. Warnings keep the exit code at 0. `\clv*`, `\clunit*`, `\cldesc*` and a bare `\clvalue` write no usage row, so a claim cited only through them counts as unused. Pair such a claim with `\clcite`.
+
 ## Figures and tables
 
 Pass figure or table objects to `artifact()`. ClaimLink saves them next to the lock and records their path, description, source location, hash and size.
