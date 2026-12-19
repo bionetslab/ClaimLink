@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -34,78 +35,52 @@ def fingerprint(registry: dict) -> str:
     return hashlib.sha256(canonical(registry).encode("utf-8")).hexdigest()
 
 
-def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
-    """Build a JSON object, refusing repeated keys instead of dropping data."""
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ClaimLockError(f"duplicate key {key!r}")
-        result[key] = value
-    return result
+_FIELDS = {
+    "claims": {},
+    "artifacts": {
+        "name": str,
+        "path": str,
+        "description": (str, type(None)),
+        "file": dict,
+    },
+}
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    keys = [key for key, _ in pairs]
+    duplicate = next((key for key in keys if keys.count(key) > 1), None)
+    if duplicate is not None:
+        raise ValueError(f"duplicate key {duplicate!r}")
+    return dict(pairs)
 
 
 def load(path: Path) -> dict:
     """Return the registry stored at path, or an empty one if it is missing."""
     try:
         text = path.read_text(encoding="utf-8-sig")
+        registry = json.loads(text, object_pairs_hook=_unique_keys)
     except FileNotFoundError:
         return {"schema_version": SCHEMA_VERSION, "claims": {}}
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ClaimLockError(f"cannot read {path}: {exc}") from exc
-    try:
-        registry = json.loads(
-            text,
-            object_pairs_hook=_reject_duplicate_keys,
-        )
-    except ClaimLockError as exc:
-        raise ClaimLockError(f"cannot read {path}: {exc}") from exc
     except (OSError, ValueError, RecursionError) as exc:
-        # Covers JSONDecodeError, huge integers (3.11+) and deep nesting.
         raise ClaimLockError(f"cannot read {path}: {exc}") from exc
-
     if not isinstance(registry, dict):
         raise ClaimLockError(f"{path}: top level must be a JSON object")
-    claims = registry.get("claims", {})
-    if not isinstance(claims, dict):
-        raise ClaimLockError(f"{path}: 'claims' must be a JSON object")
-    for name, record in claims.items():
-        if not isinstance(name, str):
-            raise ClaimLockError(f"{path}: claim names must be strings, got {name!r}")
-        if not isinstance(record, dict):
-            raise ClaimLockError(f"{path}: claim {name!r} must be a JSON object")
-
-    registry["claims"] = claims
-
-    if "artifacts" in registry:
-        artifacts = registry["artifacts"]
-        if not isinstance(artifacts, dict):
-            raise ClaimLockError(f"{path}: 'artifacts' must be a JSON object")
-        for name, record in artifacts.items():
-            if not isinstance(name, str):
-                raise ClaimLockError(
-                    f"{path}: artifact names must be strings, got {name!r}"
-                )
+    for section, fields in _FIELDS.items():
+        records = registry.get(section, {})
+        if not isinstance(records, dict):
+            raise ClaimLockError(f"{path}: {section!r} must be a JSON object")
+        for name, record in records.items():
             if not isinstance(record, dict):
-                raise ClaimLockError(f"{path}: artifact {name!r} must be a JSON object")
-            if not isinstance(record.get("name"), str):
                 raise ClaimLockError(
-                    f"{path}: artifact {name!r} 'name' must be a string"
+                    f"{path}: {section[:-1]} {name!r} must be an object"
                 )
-            if not isinstance(record.get("path"), str):
-                raise ClaimLockError(
-                    f"{path}: artifact {name!r} 'path' must be a string"
-                )
-            description = record.get("description")
-            if description is not None and not isinstance(description, str):
-                raise ClaimLockError(
-                    f"{path}: artifact {name!r} 'description' must be a string or null"
-                )
-            if not isinstance(record.get("file"), dict):
-                raise ClaimLockError(
-                    f"{path}: artifact {name!r} 'file' must be a JSON object"
-                )
-
+            for field, kind in fields.items():
+                if not isinstance(record.get(field), kind):
+                    raise ClaimLockError(
+                        f"{path}: {section[:-1]} {name!r} has an invalid {field!r}"
+                    )
     registry.setdefault("schema_version", SCHEMA_VERSION)
+    registry.setdefault("claims", {})
     return registry
 
 
@@ -127,8 +102,6 @@ def save(path: Path, registry: dict) -> None:
         os.chmod(tmp, stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644)
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
