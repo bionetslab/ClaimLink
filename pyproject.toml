@@ -1,6 +1,6 @@
 [project]
 name = "claimlink"
-version = "1.3.0"
+version = "1.3.1"
 description = "Ensure scientific claims in Python and LaTeX stay in sync, without copying numbers by hand."
 readme = "README.md"
 license = "MIT"
