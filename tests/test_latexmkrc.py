@@ -1,16 +1,11 @@
-"""Integration tests for the latexmk hook that export ships."""
-
 import os
 import shutil
-import struct
 import subprocess
-import zlib
 from pathlib import Path
 
 import pytest
 
-from claimlink import claim
-from claimlink.artifacts import artifact
+from claimlink import artifact, claim
 from claimlink.cli import main
 
 pytestmark = pytest.mark.skipif(
@@ -32,41 +27,26 @@ We analyzed \clv{papers} \clunit{papers}.\clcite{papers}
 \end{document}
 """
 
+PIXEL = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55"
+    "0000000a49444154789c636000000002000148afa4710000000049454e44ae426082"
+)
+
 
 class Png:
-    def __init__(self, data: bytes) -> None:
-        self.data = data
-
     def save(self, path: Path, format: str) -> None:
-        Path(path).write_bytes(self.data)
-
-
-def png() -> bytes:
-    def chunk(kind: bytes, body: bytes) -> bytes:
-        crc = zlib.crc32(kind + body)
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
-
-    header = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
-    pixels = zlib.compress(b"\x00\x00")
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", pixels)
-        + chunk(b"IEND", b"")
-    )
+        Path(path).write_bytes(PIXEL)
 
 
 @pytest.fixture
-def project(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CLAIMLINK_ROOT", raising=False)
+def paper(project: Path) -> Path:
     claim("papers", 42, unit="papers")
-    artifact("logo", Png(png()), format="png")
+    artifact("logo", Png(), format="png")
     artifact("results", "\\begin{tabular}{l}table body\\end{tabular}")
     assert main(["export"]) == 0
-    (tmp_path / "latexmkrc").write_text(LATEXMKRC, encoding="utf-8")
-    (tmp_path / "paper.tex").write_text(PAPER, encoding="utf-8")
-    return tmp_path
+    (project / "latexmkrc").write_text(LATEXMKRC, encoding="utf-8")
+    (project / "paper.tex").write_text(PAPER, encoding="utf-8")
+    return project
 
 
 def latexmk(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -79,21 +59,21 @@ def latexmk(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     )
 
 
-def test_build_compiles_a_flat_copy(project):
+def test_build_compiles_a_flat_copy(paper):
     assert latexmk("paper.tex").returncode == 0
 
-    flat = (project / "build" / "paper.tex").read_text(encoding="utf-8")
+    flat = (paper / "build" / "paper.tex").read_text(encoding="utf-8")
     assert "We analyzed 42 papers." in flat
     assert r"\includegraphics[width=1cm]{logo.png}" in flat
     assert r"\begin{tabular}{l}table body\end{tabular}" in flat
     assert r"\cl" not in flat and "claimlink/claims.tex" not in flat
-    assert (project / "build" / "logo.png").is_file()
-    assert (project / "paper.pdf").is_file()
+    assert (paper / "build" / "logo.png").is_file()
+    assert (paper / "paper.pdf").is_file()
 
 
-def test_unknown_key_stops_the_build(project):
-    paper = project / "paper.tex"
-    paper.write_text(PAPER.replace(r"\clv{papers}", r"\clv{missing}"), "utf-8")
+def test_unknown_key_stops_the_build(paper):
+    source = paper / "paper.tex"
+    source.write_text(PAPER.replace(r"\clv{papers}", r"\clv{missing}"), "utf-8")
 
     result = latexmk("paper.tex")
 
@@ -101,8 +81,8 @@ def test_unknown_key_stops_the_build(project):
     assert "flatten: unknown claim key 'missing' in paper.tex" in result.stderr
 
 
-def test_missing_main_setting_stops_the_build(project):
-    (project / "latexmkrc").write_text(LATEXMKRC.splitlines()[1] + "\n", "utf-8")
+def test_missing_main_setting_stops_the_build(paper):
+    (paper / "latexmkrc").write_text(LATEXMKRC.splitlines()[1] + "\n", "utf-8")
 
     result = latexmk("paper.tex")
 
@@ -110,7 +90,7 @@ def test_missing_main_setting_stops_the_build(project):
     assert "set $claimlink_main" in result.stderr
 
 
-def test_source_build_keeps_the_runtime(project):
+def test_source_build_keeps_the_runtime(paper):
     result = latexmk(
         "-jobname=main",
         "-outdir=usage",
@@ -119,9 +99,9 @@ def test_source_build_keeps_the_runtime(project):
     )
 
     assert result.returncode == 0
-    assert not (project / "build").exists()
+    assert not (paper / "build").exists()
     assert (
-        (project / "usage" / "main.clmdata")
+        (paper / "usage" / "main.clmdata")
         .read_text(encoding="utf-8")
         .startswith("#claimlink-lock:")
     )
