@@ -277,11 +277,20 @@ def failing(target: object, attribute: str):
     return target, attribute, fail
 
 
+def replace_into_artifacts(src: str, dst: Path) -> None:
+    if Path(dst).parent.name == "artifacts":
+        raise OSError("replace failed")
+    real_replace(src, dst)
+
+
+real_replace = os.replace
+
+
 @pytest.mark.parametrize(
     ("patch", "options"),
     [
         (None, {}),
-        (failing(os, "replace"), {}),
+        ((os, "replace", replace_into_artifacts), {}),
         (failing(storage, "save"), {}),
         (failing(storage, "save"), {"format": "png"}),
     ],
