@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from claimlink import storage
+from claimlink import latex, storage
 from claimlink.cli import main
 
 TABLE = b"TABLE"
@@ -95,6 +95,16 @@ def test_missing_export_fails(project, capsys):
 
     assert code == 1
     assert err[0].startswith("claimlink: error:")
+
+
+def test_export_from_another_version_fails(project, capsys):
+    claims = project / "paper" / "claimlink" / "claims.tex"
+    text = claims.read_text(encoding="utf-8")
+    claims.write_text(text.replace(f"CLAIMLINK {latex.VERSION}.", "CLAIMLINK 0.1.0."))
+
+    tex = Path("paper/claimlink/claims.tex")
+    error = f"{tex} was exported by ClaimLink 0.1.0, this is {latex.VERSION}"
+    assert run(capsys, "--export", "paper") == (1, [f"claimlink: error: {error}"])
 
 
 def test_stale_usage_fails_without_unused_warnings(project, capsys):
