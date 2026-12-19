@@ -68,7 +68,7 @@ def test_export_defaults(tmp_path, monkeypatch, capsys):
     assert r"\providecommand" in text
     assert data == latex.generate(storage.load(input_path)).encode("utf-8")
     assert b"\r" not in data
-    assert f"Wrote {Path('claimlink/claims.tex')}" in capsys.readouterr().out
+    assert f"\uf00c  wrote {Path('claimlink/claims.tex')}" in capsys.readouterr().out
 
 
 def test_export_defaults_to_claimlink_root(tmp_path, monkeypatch):
@@ -156,8 +156,54 @@ def test_export_removes_files_no_artifact_maps_to(tmp_path, monkeypatch, capsys)
     ]
     assert [p.name for p in (root / "tables").iterdir()] == ["result-table.tex"]
     out = capsys.readouterr().out
-    assert f"Removed {Path('claimlink/figures/old-figure.pdf')}" in out
-    assert f"Removed {Path('claimlink/tables/old-table.tex')}" in out
+    assert "\uf458  removed  old-figure.pdf" in out
+    assert "\uf458  removed  old-table.tex" in out
+
+
+def test_export_reports_what_changed(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    write_artifacts(tmp_path)
+    write_lock(tmp_path / "claim-lock.json", CLAIMS, ARTIFACTS)
+    assert main(["export"]) == 0
+    assert (
+        capsys.readouterr().out == f"  \uf00c  wrote {Path('claimlink/claims.tex')}\n"
+    )
+
+    changed = {"number of papers": {**CLAIMS["number of papers"], "value": 43}}
+    write_lock(tmp_path / "claim-lock.json", changed, ARTIFACTS)
+    (tmp_path / "artifacts" / "result-figure.pdf").write_bytes(b"NEW")
+    (tmp_path / "claimlink" / "tables" / "result-table.tex").unlink()
+    assert main(["export"]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        "  \uf016  artifacts",
+        "    \uf459  changed  result-figure.pdf",
+        "    \uf457  added    result-table.tex",
+        "  \uf292  claims",
+        "    \uf459  changed  number-of-papers  42 → 43",
+        "",
+        f"  \uf00c  wrote {Path('claimlink/claims.tex')}",
+    ]
+
+
+def test_export_colors_only_a_terminal(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    write_lock(tmp_path / "claim-lock.json", CLAIMS)
+    assert main(["export"]) == 0
+    write_lock(tmp_path / "claim-lock.json", {})
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    assert main(["export"]) == 0
+
+    assert (
+        "\033[31m    \uf458  removed  number-of-papers\033[0m"
+        in capsys.readouterr().out
+    )
+    write_lock(tmp_path / "claim-lock.json", CLAIMS)
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert main(["export"]) == 0
+    assert "\033[" not in capsys.readouterr().out
 
 
 def test_export_emits_claimlink_paths(tmp_path, monkeypatch):

@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sys
 from importlib import resources
 from pathlib import Path
 
 from claimlink import check, latex, storage, usage
 from claimlink.errors import ClaimExportError, ClaimLockError, ClaimUsageError
+
+_ICONS = {"added": "\uf457", "removed": "\uf458", "changed": "\uf459"}
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -117,20 +118,68 @@ def _export(args: argparse.Namespace) -> int:
     root = args.output / "claimlink"
     (root / "figures").mkdir(parents=True, exist_ok=True)
     (root / "tables").mkdir(parents=True, exist_ok=True)
+    claims_path = root / "claims.tex"
+    first = not claims_path.is_file()
+    before = text if first else claims_path.read_text(encoding="utf-8")
+    files: list[tuple[str, str]] = []
     for key in sorted(sources):
         source = sources[key]
-        shutil.copyfile(source, root / kind_of(source) / source.name)
+        target = root / kind_of(source) / source.name
+        fresh = source.read_bytes()
+        old = target.read_bytes() if target.is_file() else None
+        if not first and old != fresh:
+            files.append(("added" if old is None else "changed", target.name))
+        target.write_bytes(fresh)
     for kind in ("figures", "tables"):
         for stale in sorted((root / kind).iterdir()):
             if stale.is_file() and (kind, stale.name) not in destinations:
                 stale.unlink()
-                _announce(f"Removed {stale}")
+                files.append(("removed", stale.name))
     hook = resources.files("claimlink").joinpath("latexmkrc.pl").read_bytes()
     (root / "latexmkrc.pl").write_bytes(hook)
-    claims_path = root / "claims.tex"
     claims_path.write_bytes(data)
-    _announce(f"Wrote {claims_path}")
+    _report(files, latex.changes(before, text), claims_path)
     return 0
+
+
+def _report(
+    files: list[tuple[str, str]],
+    claims: list[tuple[str, str, str | None, str | None]],
+    written: Path,
+) -> None:
+    color = (
+        sys.stdout is not None
+        and sys.stdout.isatty()
+        and not os.environ.get("NO_COLOR")
+    )
+    tones = {"added": "32", "removed": "31", "changed": None, "dim": "2"}
+
+    def paint(tone: str, text: str) -> str:
+        code = tones[tone]
+        return f"\033[{code}m{text}\033[0m" if color and code else text
+
+    lines = []
+    if files:
+        lines.append(paint("dim", "  \uf016  artifacts"))
+        lines += [
+            paint(state, f"    {_ICONS[state]}  {state:<7}  {name}")
+            for state, name in files
+        ]
+    if claims:
+        width = max(len(name) for _, name, _, _ in claims)
+        lines.append(paint("dim", "  \uf292  claims"))
+        for state, name, old, new in claims:
+            label = name if new is None else f"{name:<{width}}"
+            row = paint(state, f"    {_ICONS[state]}  {state:<7}  {label}")
+            if old is not None:
+                row += "  " + paint("dim", f"{old} →") + f" {new}"
+            elif new is not None:
+                row += "  " + paint(state, new)
+            lines.append(row)
+    lines += [""] if lines else []
+    lines.append(paint("dim", f"  \uf00c  wrote {written}"))
+    for line in lines:
+        _announce(line)
 
 
 def _usage(args: argparse.Namespace) -> int:
