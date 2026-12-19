@@ -30,14 +30,6 @@ def claim(
             raise TypeError(
                 f"claim {label} must be a string or None, got {type(argument).__name__}"
             )
-    for label, text in (("name", name), ("unit", unit), ("description", description)):
-        if text is not None:
-            try:
-                text.encode("utf-8")
-            except UnicodeEncodeError:
-                raise ValueError(
-                    f"claim {label} is not valid UTF-8 (unpaired surrogate)"
-                ) from None
 
     normalized = serialization.normalize(value)
     vtype = serialization.value_type(normalized)

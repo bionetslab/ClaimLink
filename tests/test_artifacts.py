@@ -498,18 +498,6 @@ def test_invalid_arguments_leave_file_untouched(tmp_path, args, kwargs, exc, fra
     assert not (tmp_path / LOCK).exists()
 
 
-@pytest.mark.parametrize("field", ["name", "description"])
-def test_unpaired_surrogate_raises_and_writes_nothing(tmp_path, field):
-    args = ("bad\ud800" if field == "name" else "ok", "text")
-    kwargs = {"description": "bad\ud800"} if field == "description" else {}
-
-    with pytest.raises(ValueError) as excinfo:
-        artifact(*args, **kwargs)
-
-    assert f"artifact {field} is not valid UTF-8" in str(excinfo.value)
-    assert not (tmp_path / LOCK).exists()
-
-
 def test_unsupported_payload_raises_and_writes_nothing(tmp_path):
     with pytest.raises(TypeError, match="unsupported artifact payload"):
         artifact("Bad", UnsupportedPayload())

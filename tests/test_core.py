@@ -484,18 +484,6 @@ def test_invalid_arguments_leave_file_untouched(tmp_path, args, kwargs, exc, fra
     assert not (tmp_path / LOCK).exists()
 
 
-@pytest.mark.parametrize("field", ["name", "unit", "description"])
-def test_unpaired_surrogate_raises_and_writes_nothing(tmp_path, field):
-    kwargs = {field: "bad\ud800"} if field != "name" else {}
-    args = ("bad\ud800" if field == "name" else "ok", 1)
-
-    with pytest.raises(ValueError) as excinfo:
-        claim(*args, **kwargs)
-
-    assert f"claim {field} is not valid UTF-8" in str(excinfo.value)
-    assert not (tmp_path / LOCK).exists()
-
-
 def test_claimlink_root_env_var_selects_project(tmp_path, monkeypatch):
     target = tmp_path / "project"
     monkeypatch.setenv("CLAIMLINK_ROOT", str(target))

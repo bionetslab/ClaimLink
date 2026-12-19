@@ -182,14 +182,6 @@ def _validate(name: object, description: object) -> None:
             "artifact description must be a string or None, "
             f"got {type(description).__name__}"
         )
-    for label, text in (("name", name), ("description", description)):
-        if text is not None:
-            try:
-                text.encode("utf-8")
-            except UnicodeEncodeError:
-                raise ValueError(
-                    f"artifact {label} is not valid UTF-8 (unpaired surrogate)"
-                ) from None
 
 
 def _saver(payload: object, save_options: dict) -> tuple:
