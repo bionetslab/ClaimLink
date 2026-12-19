@@ -30,14 +30,6 @@ def claim(
             raise TypeError(
                 f"claim {label} must be a string or None, got {type(argument).__name__}"
             )
-    for label, text in (("name", name), ("unit", unit), ("description", description)):
-        if text is not None:
-            try:
-                text.encode("utf-8")
-            except UnicodeEncodeError:
-                raise ValueError(
-                    f"claim {label} is not valid UTF-8 (unpaired surrogate)"
-                ) from None
 
     normalized = serialization.normalize(value)
     vtype = serialization.value_type(normalized)
@@ -53,60 +45,38 @@ def claim(
             stacklevel=2,
         )
 
+    existing = registry["claims"].get(name, {})
+    same_value = "value" in existing and serialization.canonical(
+        existing["value"]
+    ) == serialization.canonical(normalized)
+    if existing and not same_value:
+        warn_if_verbose(
+            f"Claim {name!r} changed:\n"
+            f"  Previous value: {json.dumps(existing.get('value'), ensure_ascii=False)}\n"
+            f"  New value:      {json.dumps(normalized, ensure_ascii=False)}\n\n"
+            "The claim-lock.json file has been updated.",
+            ClaimValueChangedWarning,
+            stacklevel=2,
+        )
+    content = {"value_type": vtype, "unit": unit, "description": description}
+    created_at, updated_at = existing.get("created_at"), existing.get("updated_at")
+    valid_created = isinstance(created_at, str) and bool(created_at)
+    valid_updated = isinstance(updated_at, str) and bool(updated_at)
+    changed = (
+        not (valid_created and valid_updated)
+        or not same_value
+        or any(existing.get(field) != new for field, new in content.items())
+    )
     now = _now()
-    claims = registry.setdefault("claims", {})
-    existing = claims.get(name)
-    if existing is None:
-        record = {
-            "name": name,
-            "value": normalized,
-            "value_type": vtype,
-            "unit": unit,
-            "description": description,
-            "location": current,
-            "created_at": now,
-            "updated_at": now,
-        }
-    else:
-        previous = existing.get("value")
-        value_changed = serialization.canonical(previous) != serialization.canonical(
-            normalized
-        )
-        if value_changed:
-            warn_if_verbose(
-                f"Claim {name!r} changed:\n"
-                f"  Previous value: {json.dumps(previous, ensure_ascii=False)}\n"
-                f"  New value:      {json.dumps(normalized, ensure_ascii=False)}\n\n"
-                "The claim-lock.json file has been updated.",
-                ClaimValueChangedWarning,
-                stacklevel=2,
-            )
-        changed = (
-            value_changed
-            or existing.get("value_type") != vtype
-            or existing.get("unit") != unit
-            or existing.get("description") != description
-        )
-        created_at = existing.get("created_at")
-        previous_updated_at = existing.get("updated_at")
-        valid_created_at = isinstance(created_at, str) and bool(created_at)
-        valid_updated_at = isinstance(previous_updated_at, str) and bool(
-            previous_updated_at
-        )
-        if not valid_created_at or not valid_updated_at:
-            changed = True
-        record = {
-            **existing,
-            "name": name,
-            "value": previous if not value_changed else normalized,
-            "location": current,
-            "value_type": vtype,
-            "unit": unit,
-            "description": description,
-            "created_at": created_at if valid_created_at else now,
-            "updated_at": now if changed else previous_updated_at,
-        }
-    claims[name] = record
+    record = {
+        "name": name,
+        "value": existing["value"] if same_value else normalized,
+        **content,
+        "location": current,
+        "created_at": created_at if valid_created else now,
+        "updated_at": now if changed else updated_at,
+    }
+    registry["claims"][name] = {**existing, **record}
     storage.save(path, registry)
     prune.record("claims", name)
 

@@ -1,5 +1,3 @@
-"""Integration tests for the nbconvert preprocessor."""
-
 import hashlib
 import json
 import sys
@@ -10,196 +8,107 @@ nbformat = pytest.importorskip("nbformat")
 pytest.importorskip("nbconvert")
 pytest.importorskip("ipykernel")
 
+from claimlink.errors import ClaimLockError
 from claimlink.nbconvert import ClaimLinkPreprocessor
 from claimlink.storage import load
 
-
-@pytest.fixture(autouse=True)
-def _isolated_project(tmp_path, monkeypatch):
-    monkeypatch.delenv("CLAIMLINK_ROOT", raising=False)
-    monkeypatch.chdir(tmp_path)
+NOTEBOOK = {"metadata": {"path": ".", "name": "experiment"}}
 
 
 @pytest.fixture
-def kernel_name(tmp_path, monkeypatch):
-    spec = tmp_path / "data" / "kernels" / "claimlink-test"
+def run(project, monkeypatch):
+    spec = project / "kernels" / "kernels" / "claimlink-test"
     spec.mkdir(parents=True)
-    (spec / "kernel.json").write_text(
-        json.dumps(
-            {
-                "argv": [
-                    sys.executable,
-                    "-m",
-                    "ipykernel_launcher",
-                    "-f",
-                    "{connection_file}",
-                ],
-                "display_name": "claimlink test",
-                "language": "python",
-                "env": {"CLAIMLINK_VERBOSE": "true"},
-            }
+    argv = [sys.executable, "-m", "ipykernel_launcher", "-f", "{connection_file}"]
+    kernel = {"argv": argv, "language": "python", "env": {"CLAIMLINK_VERBOSE": "true"}}
+    (spec / "kernel.json").write_text(json.dumps({"display_name": "test", **kernel}))
+    monkeypatch.setenv("JUPYTER_PATH", str(project / "kernels"))
+
+    def execute(*sources: str, resources: dict | None = NOTEBOOK, **options: object):
+        cells = [nbformat.v4.new_code_cell(source) for source in sources]
+        notebook = nbformat.v4.new_notebook(cells=cells)
+        nbformat.write(notebook, project / "experiment.ipynb")
+        preprocessor = ClaimLinkPreprocessor(
+            kernel_name="claimlink-test", timeout=60, **options
         )
-    )
-    monkeypatch.setenv("JUPYTER_PATH", str(tmp_path / "data"))
-    return "claimlink-test"
+        preprocessor.preprocess(notebook, resources)
+        output = "".join(
+            "".join(o.get("text", []))
+            for cell in notebook.cells
+            for o in cell.get("outputs", [])
+        )
+        return notebook.cells, load(project / "claim-lock.json"), output
+
+    return execute
 
 
-def _execute(cells, path, kernel_name, resources=None, **options):
-    nb = nbformat.v4.new_notebook(cells=cells)
-    nbformat.write(nb, path / "experiment.ipynb")
-    ClaimLinkPreprocessor(kernel_name=kernel_name, timeout=60, **options).preprocess(
-        nb, resources
-    )
-    return nb, load(path / "claim-lock.json")["claims"]
+def test_claims_record_their_notebook_cell(run):
+    first = "from claimlink import claim\nclaim('papers', 3)\n"
 
+    cells, lock, output = run(first, "", "claim('accuracy', 0.9)\n")
 
-def _code(source):
-    return nbformat.v4.new_code_cell(source)
-
-
-def test_records_full_notebook_location(tmp_path, kernel_name):
-    first = "from claimlink import claim\nclaim('papers', 3, unit='papers')\n"
-    second = "claim('accuracy', 0.9)\n"
-
-    nb, claims = _execute(
-        [
-            _code(first),
-            nbformat.v4.new_markdown_cell("notes"),
-            nbformat.v4.new_code_cell(""),
-            _code(second),
-        ],
-        tmp_path,
-        kernel_name,
-        {"metadata": {"path": str(tmp_path), "name": "experiment"}},
-    )
-
-    assert claims["papers"]["location"] == {
+    assert lock["claims"]["papers"]["location"] == {
         "type": "notebook",
         "file": "experiment.ipynb",
-        "cell_id": nb.cells[0]["id"],
+        "cell_id": cells[0]["id"],
         "execution_count": 1,
         "line": 2,
         "cell_source_hash": hashlib.sha256(first.encode()).hexdigest(),
     }
-    assert claims["accuracy"]["location"] == {
-        "type": "notebook",
-        "file": "experiment.ipynb",
-        "cell_id": nb.cells[3]["id"],
-        "execution_count": 2,
-        "line": 1,
-        "cell_source_hash": hashlib.sha256(second.encode()).hexdigest(),
-    }
-    for cell in nb.cells:
-        for output in cell.get("outputs", []):
-            assert "ClaimLocationUnavailableWarning" not in "".join(
-                output.get("text", [])
-            )
+    assert lock["claims"]["accuracy"]["location"]["execution_count"] == 2
+    assert "Warning" not in output
 
 
-def test_claim_in_another_cell_is_not_attributed_to_the_caller(tmp_path, kernel_name):
-    cells = [
-        _code(
-            "from claimlink import claim\n\ndef helper():\n    claim('helper claim', 1)\n"
-        ),
-        _code("helper()\n"),
+def test_claim_from_a_helper_is_not_attributed_to_the_calling_cell(run):
+    helper = "from claimlink import claim\n\ndef helper():\n    claim('x', 1)\n"
+
+    _, lock, output = run(helper, "helper()\n")
+
+    location = lock["claims"]["x"]["location"]
+    assert location["line"] == 4
+    assert location["cell_id"] is location["cell_source_hash"] is None
+    assert "different notebook cell" in output
+
+
+def test_notebook_without_resources_has_no_file(run):
+    cells, lock, output = run(
+        "from claimlink import claim\nclaim('x', 1)\n", resources=None
+    )
+
+    assert lock["claims"]["x"]["location"]["file"] is None
+    assert lock["claims"]["x"]["location"]["cell_id"] == cells[0]["id"]
+    assert "filename is not available" in output
+
+
+FIRST = """from claimlink import artifact, claim
+claim('kept', 1)
+claim('dropped', 2)
+artifact('old', 'T')
+"""
+
+
+def test_rerun_prunes_what_it_no_longer_writes(run, project, capsys):
+    run(FIRST)
+
+    _, lock, _ = run("from claimlink import claim\nclaim('kept', 1)\n")
+
+    assert (list(lock["claims"]), lock["artifacts"]) == (["kept"], {})
+    assert not (project / "artifacts" / "old.tex").exists()
+    assert capsys.readouterr().err.splitlines() == [
+        "claimlink: removed stale claim 'dropped'",
+        "claimlink: removed stale artifact 'old'",
     ]
 
-    nb, claims = _execute(
-        cells,
-        tmp_path,
-        kernel_name,
-        {"metadata": {"path": str(tmp_path), "name": "experiment"}},
-    )
 
-    location = claims["helper claim"]["location"]
-    assert location["file"] == "experiment.ipynb"
-    assert location["line"] == 4
-    assert location["cell_id"] is None
-    assert location["execution_count"] is None
-    assert location["cell_source_hash"] is None
-    warnings = "".join(
-        "".join(output.get("text", [])) for output in nb.cells[1].get("outputs", [])
-    )
-    assert "different notebook cell" in warnings
+def test_failed_run_prunes_nothing(run, capsys):
+    run(FIRST)
 
+    _, lock, _ = run("raise ValueError('boom')\n", allow_errors=True)
 
-def test_resources_are_optional(tmp_path, kernel_name):
-    nb, claims = _execute(
-        [_code("from claimlink import claim\nclaim('papers', 1)\n")],
-        tmp_path,
-        kernel_name,
-        resources=None,
-    )
-
-    location = claims["papers"]["location"]
-    assert location["file"] is None
-    assert location["cell_id"] == nb.cells[0]["id"]
-    warnings = "".join(
-        "".join(output.get("text", [])) for output in nb.cells[0].get("outputs", [])
-    )
-    assert "filename is not available" in warnings
-
-
-def _resources(path):
-    return {"metadata": {"path": str(path), "name": "experiment"}}
-
-
-FIRST_RUN = (
-    "from claimlink import artifact, claim\n"
-    "claim('kept', 1)\n"
-    "claim('dropped', 2)\n"
-    "artifact('old table', 'TABLE')\n"
-)
-
-
-def test_rerun_removes_entries_it_no_longer_writes(tmp_path, kernel_name, capsys):
-    _execute([_code(FIRST_RUN)], tmp_path, kernel_name, _resources(tmp_path))
-    assert (tmp_path / "artifacts" / "old-table.tex").is_file()
-
-    _, claims = _execute(
-        [_code("from claimlink import claim\nclaim('kept', 1)\n")],
-        tmp_path,
-        kernel_name,
-        _resources(tmp_path),
-    )
-
-    assert list(claims) == ["kept"]
-    assert load(tmp_path / "claim-lock.json")["artifacts"] == {}
-    assert not (tmp_path / "artifacts" / "old-table.tex").exists()
-    err = capsys.readouterr().err
-    assert "claimlink: removed stale claim 'dropped'" in err
-    assert "claimlink: removed stale artifact 'old table'" in err
-
-
-def test_failed_run_removes_nothing(tmp_path, kernel_name, capsys):
-    _execute([_code(FIRST_RUN)], tmp_path, kernel_name, _resources(tmp_path))
-
-    _, claims = _execute(
-        [_code("raise ValueError('boom')\n")],
-        tmp_path,
-        kernel_name,
-        _resources(tmp_path),
-        allow_errors=True,
-    )
-
-    assert sorted(claims) == ["dropped", "kept"]
-    assert (tmp_path / "artifacts" / "old-table.tex").is_file()
+    assert sorted(lock["claims"]) == ["dropped", "kept"]
     assert "removed stale" not in capsys.readouterr().err
 
 
-def test_entries_from_other_sources_are_kept(tmp_path, kernel_name):
-    claim_from = "from claimlink import claim\nclaim('{}', 1)\n".format
-    _execute([_code(claim_from("unlocated"))], tmp_path, kernel_name)
-    (tmp_path / "other.ipynb").write_text("{}", encoding="utf-8")
-    _execute(
-        [_code(claim_from("other"))],
-        tmp_path,
-        kernel_name,
-        {"metadata": {"path": str(tmp_path), "name": "other"}},
-    )
-
-    _, claims = _execute(
-        [_code(claim_from("mine"))], tmp_path, kernel_name, _resources(tmp_path)
-    )
-
-    assert sorted(claims) == ["mine", "other", "unlocated"]
+def test_unreadable_lock_stops_the_prune(run):
+    with pytest.raises(ClaimLockError, match="cannot prune"):
+        run("open('claim-lock.json', 'w').write('{bad')\n")

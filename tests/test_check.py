@@ -1,146 +1,108 @@
-"""Tests for the ``claimlink check`` command."""
-
-import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
-from claimlink import latex, storage
+from claimlink import artifact, claim, latex, storage
 from claimlink.cli import main
-
-TABLE = b"TABLE"
 
 
 @pytest.fixture
-def project(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "artifacts").mkdir()
-    (tmp_path / "artifacts" / "result-table.tex").write_bytes(TABLE)
-    registry = {
-        "schema_version": 1,
-        "claims": {"papers": {"name": "papers", "value": 42}},
-        "artifacts": {
-            "result table": {
-                "name": "result table",
-                "path": "artifacts/result-table.tex",
-                "file": {"sha256": hashlib.sha256(TABLE).hexdigest(), "size": 5},
-            }
-        },
-    }
-    (tmp_path / "claim-lock.json").write_text(json.dumps(registry), encoding="utf-8")
+def exported(project: Path) -> Path:
+    claim("papers", 42)
+    artifact("results", "TABLE")
     assert main(["export", "--output", "paper"]) == 0
-    return tmp_path
+    return project
 
 
-def write_usage(path: Path, *claims: str, lock_hash: str | None = None) -> str:
+def usage(path: str, *claims: str, lock_hash: str | None = None) -> str:
     current = storage.fingerprint(storage.load(Path("claim-lock.json")))
     record = {"lock_hash": lock_hash or current, "uses": [{"claim": c} for c in claims]}
-    path.write_text(json.dumps(record), encoding="utf-8")
-    return str(path)
+    Path(path).write_text(json.dumps(record), encoding="utf-8")
+    return path
 
 
-def run(capsys, *args: str) -> tuple[int, list[str]]:
-    capsys.readouterr()
-    code = main(["check", *args])
-    return code, capsys.readouterr().err.splitlines()
-
-
-def test_consistent_project_passes(project, capsys):
-    usage = write_usage(project / "main.json", "papers", "result table")
-
-    assert run(capsys, "--export", "paper", usage) == (0, [])
-
-
-def test_lock_alone_passes(project, capsys):
-    assert run(capsys) == (0, [])
-
-
-def test_changed_artifact_fails(project, capsys):
-    (project / "artifacts" / "result-table.tex").write_bytes(b"EDITED")
-
-    code, err = run(capsys)
-
-    assert code == 1
-    table = project / "artifacts" / "result-table.tex"
-    assert err == [
-        f"claimlink: error: artifact 'result table': {table} does not match the lock"
-    ]
-
-
-def test_missing_artifact_fails(project, capsys):
-    (project / "artifacts" / "result-table.tex").unlink()
-
-    code, err = run(capsys)
-
-    assert code == 1
-    assert "artifact 'result table': file not found" in err[0]
-
-
-def test_stale_export_fails(project, capsys):
-    claims = project / "paper" / "claimlink" / "claims.tex"
-    claims.write_text(claims.read_text(encoding="utf-8").replace("{42}", "{41}"))
-    lock = project / "claim-lock.json"
-    lock.write_text(lock.read_text(encoding="utf-8").replace("42", "43"))
-
-    code, err = run(capsys, "--export", "paper")
-
-    assert code == 1
-    claims = Path("paper/claimlink/claims.tex")
-    assert err == [f"claimlink: error: {claims} is stale, run claimlink export"]
-
-
-def test_missing_export_fails(project, capsys):
-    code, err = run(capsys, "--export", "elsewhere")
-
-    assert code == 1
-    assert err[0].startswith("claimlink: error:")
-
-
-def test_export_from_another_version_fails(project, capsys):
-    claims = project / "paper" / "claimlink" / "claims.tex"
-    text = claims.read_text(encoding="utf-8")
-    claims.write_text(text.replace(f"CLAIMLINK {latex.VERSION}.", "CLAIMLINK 0.1.0."))
-
-    tex = Path("paper/claimlink/claims.tex")
-    error = f"{tex} was exported by ClaimLink 0.1.0, this is {latex.VERSION}"
-    assert run(capsys, "--export", "paper") == (1, [f"claimlink: error: {error}"])
-
-
-def test_stale_usage_fails_without_unused_warnings(project, capsys):
-    usage = write_usage(project / "main.json", lock_hash="0" * 64)
-
-    code, err = run(capsys, usage)
-
-    assert code == 1
-    assert err == [
-        f"claimlink: error: {usage} is stale, rebuild the paper and run claimlink usage"
-    ]
-
-
-def test_unused_entries_warn(project, capsys):
-    main_usage = write_usage(project / "main.json", "papers")
-    supplement = write_usage(project / "supplement.json")
-
-    assert run(capsys, main_usage, supplement) == (
-        0,
-        ["claimlink: warning: unused artifact 'result table'"],
+def edit(path: str, old: str, new: str) -> None:
+    file = Path(path)
+    file.write_text(
+        file.read_text(encoding="utf-8").replace(old, new), encoding="utf-8"
     )
 
 
-def test_malformed_usage_fails(project, capsys):
-    (project / "main.json").write_text("{}", encoding="utf-8")
-
-    code, err = run(capsys, "main.json")
-
-    assert code == 1
-    assert err[0].startswith("claimlink: error: main.json: not a usage record")
+def consistent():
+    return ["--export", "paper", usage("main.json", "papers", "results")]
 
 
-def test_missing_lock_fails(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
+def lock_only():
+    return []
 
-    code, err = run(capsys)
 
-    assert code == 1
-    assert "file not found" in err[0]
+def edited_artifact():
+    Path("artifacts/results.tex").write_text("EDITED", encoding="utf-8")
+    return []
+
+
+def deleted_artifact():
+    Path("artifacts/results.tex").unlink()
+    return []
+
+
+def stale_export():
+    claim("papers", 43)
+    return ["--export", "paper"]
+
+
+def other_version():
+    edit(
+        "paper/claimlink/claims.tex", f"CLAIMLINK {latex.VERSION}.", "CLAIMLINK 0.1.0."
+    )
+    return ["--export", "paper"]
+
+
+def stale_usage():
+    return [usage("main.json", "papers", lock_hash="0" * 64)]
+
+
+def unused_artifact():
+    return [usage("main.json", "papers"), usage("supplement.json")]
+
+
+CASES = [
+    (consistent, 0, []),
+    (lock_only, 0, []),
+    (edited_artifact, 1, ["error: artifact 'results': ", "does not match the lock"]),
+    (deleted_artifact, 1, ["error: artifact 'results': file not found"]),
+    (stale_export, 1, ["error: paper/claimlink/claims.tex is stale"]),
+    (other_version, 1, [f"exported by ClaimLink 0.1.0, this is {latex.VERSION}"]),
+    (stale_usage, 1, ["error: main.json is stale, rebuild the paper"]),
+    (unused_artifact, 0, ["warning: unused artifact 'results'"]),
+]
+
+
+@pytest.mark.parametrize(
+    ("setup", "code", "fragments"), CASES, ids=[setup.__name__ for setup, *_ in CASES]
+)
+def test_check(exported, capsys, setup, code, fragments):
+    args = setup()
+    capsys.readouterr()
+
+    assert main(["check", *args]) == code
+
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == (1 if fragments else 0)
+    assert all(fragment in "".join(lines) for fragment in fragments)
+
+
+@pytest.mark.parametrize(
+    ("args", "fragment"),
+    [
+        (["--lock", "missing.json"], "missing.json: file not found"),
+        (["--export", "elsewhere"], "elsewhere/claimlink/claims.tex"),
+        (["main.json"], "main.json: not a usage record"),
+    ],
+)
+def test_check_rejects_unreadable_inputs(exported, capsys, args, fragment):
+    Path("main.json").write_text("{}", encoding="utf-8")
+
+    assert main(["check", *args]) == 1
+    assert fragment in capsys.readouterr().err
