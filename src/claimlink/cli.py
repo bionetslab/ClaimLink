@@ -9,7 +9,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from claimlink import latex, storage, usage
+from claimlink import check, latex, storage, usage
 from claimlink.errors import ClaimExportError, ClaimLockError, ClaimUsageError
 
 
@@ -38,6 +38,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     usage_cmd.add_argument("--output", type=Path)
     usage_cmd.set_defaults(handler=_usage)
+    check_cmd = commands.add_parser(
+        "check", help="compare the lock with its artifacts, export and usage records"
+    )
+    check_cmd.add_argument(
+        "--lock", type=Path, default=storage.project_root() / storage.LOCK_FILENAME
+    )
+    check_cmd.add_argument("--export", type=Path)
+    check_cmd.add_argument("usage", type=Path, nargs="*")
+    check_cmd.set_defaults(handler=_check)
     return parser
 
 
@@ -130,6 +139,15 @@ def _usage(args: argparse.Namespace) -> int:
     )
     _announce(f"Wrote {output}")
     return 0
+
+
+def _check(args: argparse.Namespace) -> int:
+    _require_file(args.lock)
+    errors, warnings = check.check(args.lock, args.export, args.usage)
+    for kind, messages in (("error", errors), ("warning", warnings)):
+        for message in messages:
+            print(f"claimlink: {kind}: {message}", file=sys.stderr)
+    return 1 if errors else 0
 
 
 def main(argv: list[str] | None = None) -> int:
