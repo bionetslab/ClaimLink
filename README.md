@@ -17,7 +17,7 @@ claim(
 
 Each `claim(...)` call writes the value to `claim-lock.json`. The entry also holds the unit and description if you pass them, the source location of the call and a timestamp.
 
-ClaimLink stays quiet by default when a value changes, a claim moves to another location or the source location is unknown. Set `CLAIMLINK_VERBOSE` to `true` to print these warnings.
+The entry always records where the latest call ran. `updated_at` changes only when the value, unit or description changes. ClaimLink stays quiet by default when a value changes or the source location is unknown. Set `CLAIMLINK_VERBOSE` to `true` to print these warnings.
 
 ## Install
 

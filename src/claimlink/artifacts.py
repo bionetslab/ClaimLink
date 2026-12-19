@@ -137,7 +137,6 @@ def artifact(
         or not valid_updated_at
         or existing.get("path") != path_record
         or existing.get("description") != description
-        or existing.get("location") != current
         or existing.get("file") != file_record
     )
     artifacts = dict(artifacts)

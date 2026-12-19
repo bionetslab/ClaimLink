@@ -337,7 +337,7 @@ def test_location_is_refreshed_on_reregistration(tmp_path, monkeypatch):
 
     record = load(lock)["artifacts"]["Moving"]
     assert record["location"] == second
-    assert record["updated_at"] != "2000-01-01T00:00:00Z"
+    assert record["updated_at"] == "2000-01-01T00:00:00Z"
 
 
 def _fixed_location(monkeypatch, location):
