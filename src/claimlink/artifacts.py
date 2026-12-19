@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import keys, location, storage
+from . import keys, location, prune, storage
 from .errors import (
     ArtifactError,
     ClaimExportError,
@@ -162,6 +162,7 @@ def artifact(
             except OSError:
                 pass
         raise
+    prune.record("artifacts", name)
     return ArtifactRecord(
         name=name,
         key=key,

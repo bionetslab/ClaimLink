@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from . import location, serialization, storage
+from . import location, prune, serialization, storage
 from .errors import (
     ClaimLocationChangedWarning,
     ClaimLocationUnavailableWarning,
@@ -127,6 +127,7 @@ def claim(
         }
     claims[name] = record
     storage.save(path, registry)
+    prune.record("claims", name)
 
 
 def _now() -> str:
