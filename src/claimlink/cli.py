@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sys
+from importlib import resources
 from pathlib import Path
 
 from claimlink import check, latex, storage, usage
@@ -124,6 +125,8 @@ def _export(args: argparse.Namespace) -> int:
             if stale.is_file() and (kind, stale.name) not in destinations:
                 stale.unlink()
                 _announce(f"Removed {stale}")
+    hook = resources.files("claimlink").joinpath("latexmkrc.pl").read_bytes()
+    (root / "latexmkrc.pl").write_bytes(hook)
     claims_path = root / "claims.tex"
     claims_path.write_bytes(data)
     _announce(f"Wrote {claims_path}")

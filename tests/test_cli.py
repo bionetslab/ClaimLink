@@ -128,6 +128,16 @@ def test_export_copies_every_artifact(tmp_path, monkeypatch):
     assert (root / "tables" / "result-table.tex").read_text(encoding="utf-8") == "TABLE"
 
 
+def test_export_ships_the_latexmk_hook(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    write_lock(tmp_path / "claim-lock.json", CLAIMS)
+
+    assert main(["export"]) == 0
+
+    shipped = Path(latex.__file__).with_name("latexmkrc.pl").read_bytes()
+    assert (tmp_path / "claimlink" / "latexmkrc.pl").read_bytes() == shipped
+
+
 def test_export_removes_files_no_artifact_maps_to(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     write_lock(tmp_path / "claim-lock.json", CLAIMS, ARTIFACTS)
