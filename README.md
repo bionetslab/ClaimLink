@@ -126,3 +126,7 @@ jupyter nbconvert --to notebook \
   --Exporter.preprocessors=claimlink.nbconvert.ClaimLinkPreprocessor \
   paper.ipynb
 ```
+
+## License
+
+[MIT](LICENSE). Cite it with [CITATION.cff](CITATION.cff).
