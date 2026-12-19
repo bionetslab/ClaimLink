@@ -34,7 +34,7 @@ claimlink export --input claim-lock.json --output ../Paper
 
 ClaimLink writes `claimlink/claims.tex`, `claimlink/figures/` and `claimlink/tables/` into the `--output`-Directory. `claims.tex` is overwritten on every export and defines one `\csname` block per claim plus a small runtime:
 
-Commit `claim-lock.json` and treat `claimlink/` as generated.
+Commit `claim-lock.json` and treat `claimlink/` as generated. Export deletes files in `claimlink/figures/` and `claimlink/tables/` that no artifact in the lock maps to.
 
 In your paper you can then use the claims like this:
 
@@ -126,6 +126,8 @@ jupyter nbconvert --to notebook \
   --Exporter.preprocessors=claimlink.nbconvert.ClaimLinkPreprocessor \
   paper.ipynb
 ```
+
+After a run without errors, the preprocessor removes every claim and artifact that lives in this notebook and that the run did not write. It also deletes the files of removed artifacts and prints one line per removed name to stderr. To drop a claim, delete or rename its `claim()` call and re-run the notebook. A run with a failing cell removes nothing. Interactive sessions and plain scripts never remove entries.
 
 ## License
 
