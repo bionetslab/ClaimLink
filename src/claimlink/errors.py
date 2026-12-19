@@ -37,9 +37,5 @@ class ClaimValueChangedWarning(UserWarning):
     """A claim's value changed since it was last registered."""
 
 
-class ClaimLocationChangedWarning(UserWarning):
-    """A claim was registered from a location other than its canonical one."""
-
-
 class ClaimLocationUnavailableWarning(UserWarning):
     """A claim's source location could not be fully determined."""

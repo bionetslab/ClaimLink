@@ -14,7 +14,6 @@ import pytest
 import claimlink
 from claimlink import claim
 from claimlink.errors import (
-    ClaimLocationChangedWarning,
     ClaimLocationUnavailableWarning,
     ClaimLockError,
     ClaimValueChangedWarning,
@@ -215,11 +214,11 @@ def test_moved_location_keeps_updated_at(tmp_path):
     _record("seeded", 1)
 
     record = load(tmp_path / LOCK)["claims"]["seeded"]
-    assert record["location"] == stored["location"]
+    assert record["location"] != stored["location"]
     assert record["updated_at"] == "1999-01-01T00:00:00Z"
 
 
-def test_value_and_location_warnings_are_quiet_by_default(tmp_path, monkeypatch):
+def test_value_warnings_are_quiet_by_default(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAIMLINK_VERBOSE", raising=False)
     stored = _stored(name="shared", value=1)
     save(tmp_path / LOCK, {"schema_version": 1, "claims": {"shared": stored}})
@@ -243,28 +242,15 @@ def test_value_change_warning_points_at_the_caller(tmp_path):
     assert warnings_found[0].lineno == line
 
 
-def test_location_change_warning_points_at_the_caller(tmp_path):
-    _record("shared", 1)
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        line = inspect.currentframe().f_lineno + 1
-        claim("shared", 2)
-
-    warnings_found = _of(caught, ClaimLocationChangedWarning)
-    assert len(warnings_found) == 1
-    assert Path(warnings_found[0].filename).resolve() == Path(__file__).resolve()
-    assert warnings_found[0].lineno == line
-
-
 def test_canonically_equal_value_keeps_stored_json(tmp_path):
     stored = _stored(name="ordered", value={"b": 1, "a": 2}, value_type="dict")
     save(tmp_path / LOCK, {"schema_version": 1, "claims": {"ordered": stored}})
-    before = (tmp_path / LOCK).read_bytes()
 
     _record("ordered", {"a": 2, "b": 1})
 
-    assert (tmp_path / LOCK).read_bytes() == before
+    record = load(tmp_path / LOCK)["claims"]["ordered"]
+    assert list(record["value"]) == ["b", "a"]
+    assert record["updated_at"] == stored["updated_at"]
 
 
 @pytest.mark.parametrize(
@@ -362,52 +348,18 @@ def test_unit_and_description_can_be_reset_to_none(tmp_path):
     assert record["description"] is None
 
 
-def test_location_change_warns_and_keeps_canonical_location(tmp_path):
+def test_location_follows_the_latest_write(tmp_path):
     _record("shared", 1)
-    canonical = load(tmp_path / LOCK)["claims"]["shared"]["location"]
 
     other = tmp_path / "other.py"
     other.write_text(
-        "from claimlink import claim\n\nclaim('shared', 2)\n",
+        "from claimlink import claim\n\nclaim('shared', 1)\n",
         encoding="utf-8",
     )
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        _load_module(other)
+    _load_module(other)
 
-    warnings_found = _of(caught, ClaimLocationChangedWarning)
-    assert len(warnings_found) == 1
-    message = str(warnings_found[0].message)
-    assert "shared" in message
-    assert "other.py" in message
-    assert "canonical location was kept" in message
     record = load(tmp_path / LOCK)["claims"]["shared"]
-    assert record["location"] == canonical
-    assert record["value"] == 2
-
-
-def test_location_identity_includes_line(tmp_path):
-    stored = {
-        "name": "lined",
-        "value": 1,
-        "value_type": "int",
-        "unit": None,
-        "description": None,
-        "location": {
-            "type": "script",
-            "file": Path(__file__).resolve().as_posix(),
-            "line": 1,
-        },
-        "created_at": "1999-01-01T00:00:00Z",
-        "updated_at": "1999-01-01T00:00:00Z",
-    }
-    save(tmp_path / LOCK, {"schema_version": 1, "claims": {"lined": stored}})
-
-    caught = _record("lined", 1)
-
-    assert len(_of(caught, ClaimLocationChangedWarning)) == 1
-    record = load(tmp_path / LOCK)["claims"]["lined"]
-    assert record["location"]["line"] == 1
+    assert record["location"] == {"type": "script", "file": "other.py", "line": 3}
 
 
 @pytest.mark.parametrize("seeded", ["absent", None, "x.py:5", [1], {}, {"file": 3}])
@@ -419,13 +371,11 @@ def test_malformed_stored_location_is_silently_replaced(tmp_path, seeded):
         stored["location"] = seeded
     save(tmp_path / LOCK, {"schema_version": 1, "claims": {"mended": stored}})
 
-    caught = _record("mended", 1)
+    _record("mended", 1)
 
-    assert not _of(caught, ClaimLocationChangedWarning)
     _record("fresh", 1)
     claims = load(tmp_path / LOCK)["claims"]
     assert claims["mended"]["location"] == claims["fresh"]["location"]
-    assert claims["mended"]["updated_at"] != "1999-01-01T00:00:00Z"
 
 
 def test_stored_name_is_healed_to_the_claim_key(tmp_path):
@@ -438,7 +388,7 @@ def test_stored_name_is_healed_to_the_claim_key(tmp_path):
     assert load(tmp_path / LOCK)["claims"]["papers"]["name"] == "papers"
 
 
-def test_notebook_rerun_keeps_first_execution_count(monkeypatch, tmp_path):
+def test_notebook_rerun_records_the_latest_cell(monkeypatch, tmp_path):
     notebook = tmp_path / "nb.ipynb"
 
     class FakeShell:
@@ -473,10 +423,10 @@ def test_notebook_rerun_keeps_first_execution_count(monkeypatch, tmp_path):
     assert record["value"] == 0.9
     assert record["location"]["type"] == "notebook"
     assert record["location"]["cell_id"] == "cell-1"
-    assert record["location"]["execution_count"] == 1
+    assert record["location"]["execution_count"] == 2
     assert (
         record["location"]["cell_source_hash"]
-        == hashlib.sha256(sources[0].encode("utf-8")).hexdigest()
+        == hashlib.sha256(sources[1].encode("utf-8")).hexdigest()
     )
 
 
