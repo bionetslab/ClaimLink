@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 
-def _format_path(path: Path, project_root: Path) -> str:
+def format_path(path: Path, project_root: Path) -> str:
     """Return path relative to project_root if inside it, else absolute POSIX."""
     resolved = path.resolve()
     try:
@@ -55,7 +55,7 @@ def detect_location(project_root: Path) -> tuple[dict, list[str]]:
             is_file = False
         if is_file:
             try:
-                path = _format_path(Path(filename), project_root)
+                path = format_path(Path(filename), project_root)
             except (OSError, ValueError, RuntimeError):
                 path = None
             if path is not None:
@@ -91,7 +91,7 @@ def detect_location(project_root: Path) -> tuple[dict, list[str]]:
         notebook_file = None
         if raw_file is not None:
             try:
-                notebook_file = _format_path(Path(raw_file).expanduser(), project_root)
+                notebook_file = format_path(Path(raw_file).expanduser(), project_root)
             except (OSError, TypeError, ValueError, RuntimeError):
                 notebook_file = None
         if notebook_file is None:
