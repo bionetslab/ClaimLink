@@ -44,7 +44,27 @@ Use the claims in the paper:
 The analysis includes \clv{number-of-analyzed-papers} papers.
 ```
 
-Some publishers require a flattened submission with no macros and no `\input`. For that case, [`docs/submission-buildstep/`](https://github.com/bionetslab/ClaimLink/blob/main/docs/submission-buildstep/README.md) has a `latexmkrc` that builds the PDF from a generated single-file copy. The source keeps the claim commands.
+## Flattened submission
+
+Some publishers require a single `.tex` file with no custom macros and no `\input`. Export writes `claimlink/latexmkrc.pl`, a latexmk hook that builds the paper from such a copy. Load it from the `latexmkrc` in your project root:
+
+```perl
+our $claimlink_main = 'paper.tex';
+do './claimlink/latexmkrc.pl' or die($@ || "latexmkrc: claimlink/latexmkrc.pl: $!\n");
+```
+
+Every `latexmk` build of `paper.tex` then recreates `build/` with the following contents:
+
+- `paper.tex` with every claim command replaced by its value, every `\clfig` replaced by `\includegraphics` and every `\cltab` replaced by the table source
+- the figures, the class, the `.sty`, `.bst` and `.bib` files and the PDF
+
+The hook copies `build/paper.pdf` to `paper.pdf` in the project root. Overleaf runs the hook too, if you commit the `claimlink/` folder. Submit the contents of `build/`. An unknown key or a usage table command in the main file stops the build.
+
+Export refreshes the hook, so it always matches the LaTeX commands of the installed ClaimLink version. Set `CLAIMLINK_SOURCE_BUILD=1` to build from the source with the full runtime, for example to write the `.clmdata` file for `claimlink usage`:
+
+```bash
+CLAIMLINK_SOURCE_BUILD=1 latexmk -pdf -jobname=main -outdir=build/usage paper.tex
+```
 
 ## Usage records
 
@@ -68,9 +88,10 @@ claimlink check --export ../Paper usage/main.json usage/supplement.json
 
 - An artifact file is missing or does not match the hash in the lock.
 - With `--export`, the `claimlink/claims.tex` in that directory was exported from another lock.
+- With `--export`, another ClaimLink version wrote that `claimlink/claims.tex`.
 - A given usage record was built from another lock.
 
-When every given usage record is current, `check` also warns about each claim and artifact that no record uses. Warnings keep the exit code at 0. `\clv*`, `\clunit*`, `\cldesc*` and a bare `\clvalue` write no usage row, so a claim cited only through them counts as unused. Pair such a claim with `\clcite`.
+When every given usage record is current, it warns about each claim and artifact that no record uses. Warnings keep the exit code at 0. `\clv*`, `\clunit*`, `\cldesc*` and a bare `\clvalue` write no usage row, so a claim cited only through them counts as unused. Pair such a claim with `\clcite`.
 
 ## Figures and tables
 
